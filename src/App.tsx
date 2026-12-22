@@ -113,6 +113,7 @@ const advancedGroups: { title: string; description: string; settings: AdvancedSe
     settings: [
       { key: "Behavior.AutoHideIdleSeconds", label: "Auto-hide after idle (seconds)", kind: "number", min: -1, max: 3600, description: "-1 disables the idle island; 0 keeps it visible." },
       { key: "Behavior.UnhideOnHover", label: "Reveal when hovered", kind: "toggle", defaultValue: "true" },
+      { key: "Behavior.HiddenApps[0]", label: "Hidden apps", kind: "text", description: "Comma-separated executable names to keep out of the island." },
       { key: "Animations.ExpandedMediaTransitions", label: "Animate expanded media transitions", kind: "toggle" },
       { key: "Animations.PillCoverSpin", label: "Rotate album artwork during transitions", kind: "toggle" },
     ],
@@ -148,6 +149,8 @@ const advancedGroups: { title: string; description: string; settings: AdvancedSe
     settings: [
       { key: "Modules.MediaAutoExpand", label: "Expand automatically for media", kind: "toggle" },
       { key: "Modules.MediaPillClock", label: "Show clock beside media", kind: "toggle" },
+      { key: "Modules.MediaTabLyrics", label: "Show lyrics tab in expanded media", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.StatusCountdownProgress", label: "Show countdown progress", kind: "toggle" },
       { key: "Modules.CapsLock", label: "Caps Lock and Num Lock alerts", kind: "toggle", defaultValue: "true" },
       { key: "Modules.Battery", label: "Battery alerts", kind: "toggle", defaultValue: "true" },
       { key: "Modules.BluetoothIndicator", label: "Bluetooth connect/disconnect alerts", kind: "toggle", defaultValue: "true" },
