@@ -132,6 +132,16 @@ jobs:
     needs: [prepare-release, build-windows]
     runs-on: ubuntu-24.04
     steps:
+      # gh release create --generate-notes reads repository metadata from the
+      # local git checkout. The publish job used to skip checkout, so the
+      # installers built correctly but publication always failed with
+      # "fatal: not a git repository".
+      - name: Checkout release target
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare-release.outputs.target_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Download Windows installers
         uses: actions/download-artifact@v4
         with:
