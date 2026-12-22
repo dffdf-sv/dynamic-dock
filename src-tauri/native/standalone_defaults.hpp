@@ -32,7 +32,7 @@ inline constexpr char kDefaultSettingsJson[] = R"DDDEFAULTS({
   "Themes.ThemePreset": "obsidian",
   "Themes.PillOpacity": "96",
   "Themes.TintIntensity": "72",
-  "Themes.BackdropMaterial": "none",
+  "Themes.BackdropMaterial": "acrylic",
   "Themes.BackdropFillOpacity": "45",
   "Themes.BackdropTint": "55",
   "Themes.MaterialDepth": "true",
