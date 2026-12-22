@@ -49,6 +49,21 @@ Create a production frontend build with `npm run build`. Create Windows NSIS and
 
 The standalone C++ helper adapts the MIT Dynamic Island for Windows implementation. Its Windhawk metadata/loader lifecycle has been replaced with a normal Win32 executable entry point, a local JSON settings bridge, and a settings file watcher. Volume and brightness flyout banners are disabled; quick settings remain in the Bloom-style Command Centre. The remaining dock and direct quick-toggle improvements are separate follow-on work.
 
+## Publishing a GitHub Release
+
+The `.github/workflows/release.yml` workflow builds the Windows x64 NSIS `.exe` and MSI `.msi` installers, generates `SHA256SUMS.txt`, and attaches all three files to a GitHub Release.
+
+To publish from GitHub, open **Actions → Build and publish Dynamic Dock release → Run workflow**, enter a version such as `v0.1.0`, and choose whether it is a pre-release. The workflow publishes the release only after both installers build successfully.
+
+Alternatively, push a version tag:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Use a new version for each published release. The workflow refuses to overwrite release assets that already exist.
+
 ## Development status
 
 The repository started empty. It now contains the React/Tauri settings application, a standalone native Dynamic Island helper adapted from the MIT upstream project, a local settings bridge, CMake build files and GitHub Actions for Windows installers.
