@@ -16,7 +16,6 @@ import {
   Keyboard,
   LayoutGrid,
   Mic,
-  Monitor,
   Moon,
   Music2,
   Palette,
