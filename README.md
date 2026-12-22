@@ -34,6 +34,19 @@ The interface may use WebView2 through Tauri, but operating-system functionality
 - [Native architecture](docs/ARCHITECTURE.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
 
+## Run locally
+
+Requirements: Windows 10/11, Node.js 22+, and the Rust stable toolchain with the Windows C++ build tools installed.
+
+```powershell
+npm install
+npm run tauri -- dev
+```
+
+Create a production frontend build with `npm run build`. Create a Windows installer with `npm run tauri -- build`.
+
+The current shell includes an expandable island, four starter themes, a Modules overview, and shortcuts that open the relevant Windows Settings pages. The live OS integrations are not implemented yet.
+
 ## Development status
 
 This repository was empty when selected as the project base. These initial commits establish the product requirements, architecture boundaries and third-party licence handling. The application implementation and Windows integrations have not yet been added.
