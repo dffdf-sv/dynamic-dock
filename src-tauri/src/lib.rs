@@ -173,9 +173,13 @@ fn open_windhawk_settings() -> Result<(), String> {
         if let Some(root) = env::var_os("ProgramFiles") {
             candidates.push(PathBuf::from(root).join("Windhawk").join("windhawk.exe"));
         }
-        if let Some(root) = env::var_os("LOCALAPPDATA") {
-            candidates.push(PathBuf::from(root).join("Programs").join("Windhawk").join("windhawk.exe"));
+        if let Some(root) = env::var_os("ProgramFiles(x86)") {
             candidates.push(PathBuf::from(root).join("Windhawk").join("windhawk.exe"));
+        }
+        if let Some(root) = env::var_os("LOCALAPPDATA") {
+            let root = PathBuf::from(root);
+            candidates.push(root.join("Programs").join("Windhawk").join("windhawk.exe"));
+            candidates.push(root.join("Windhawk").join("windhawk.exe"));
         }
         if let Some(path) = candidates.into_iter().find(|path| path.is_file()) {
             return Command::new(path)
