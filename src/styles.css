@@ -256,3 +256,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
   background: var(--surface-raised);
 }
 .checkbox-field .toggle { flex: 0 0 auto; }
+
+.bloom-toggles { margin-top: 12px; }
+.bloom-toggles .checkbox-field { min-height: 48px; padding: 0 13px; color: var(--text); font-size: 11px; }
+.bloom-toggles .toggle { margin-left: auto; }
+.range-grid + .bloom-toggles { margin-top: 12px; }
