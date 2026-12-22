@@ -105,9 +105,15 @@ inline void SaveLocked() {
 inline void LoadDefaultsLocked() {
     SharedJson::Json root;
     if (!SharedJson::ParseJson(kDefaultSettingsJson, &root) || root.type != SharedJson::Json::Type::Object) return;
-    for (const auto& entry : root.obj) {
-        g_values[Utf8ToWide(entry.first)] = JsonValueToString(entry.second);
-    }
+    for (const auto& entry : root.obj) g_values[Utf8ToWide(entry.first)] = JsonValueToString(entry.second);
+}
+inline void LoadUserFileLocked() {
+    std::ifstream file(std::filesystem::path(g_configPath), std::ios::binary);
+    if (!file) return;
+    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    SharedJson::Json root;
+    if (!SharedJson::ParseJson(bytes, &root) || root.type != SharedJson::Json::Type::Object) return;
+    for (const auto& entry : root.obj) g_values[Utf8ToWide(entry.first)] = JsonValueToString(entry.second);
 }
 inline void LoadRuntimeFileLocked() {
     std::ifstream file(std::filesystem::path(RuntimePath()), std::ios::binary);
@@ -123,24 +129,14 @@ inline void SaveRuntimeLocked() {
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) return;
-    file << "{\\n";
+    file << "{\n";
     bool first = true;
     for (const auto& entry : g_runtimeValues) {
-        if (!first) file << ",\\n";
+        if (!first) file << ",\n";
         first = false;
-        file << "  \\"" << EscapeJson(WideToUtf8(entry.first)) << "\\": \\"" << EscapeJson(WideToUtf8(entry.second)) << "\\"";
+        file << "  \"" << EscapeJson(WideToUtf8(entry.first)) << "\": \"" << EscapeJson(WideToUtf8(entry.second)) << "\"";
     }
-    file << "\\n}\\n";
-}
-inline void LoadUserFileLocked() {
-    std::ifstream file(std::filesystem::path(g_configPath), std::ios::binary);
-    if (!file) return;
-    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    SharedJson::Json root;
-    if (!SharedJson::ParseJson(bytes, &root) || root.type != SharedJson::Json::Type::Object) return;
-    for (const auto& entry : root.obj) {
-        g_values[Utf8ToWide(entry.first)] = JsonValueToString(entry.second);
-    }
+    file << "\n}\n";
 }
 inline void Initialize() {
     std::lock_guard lock(g_mutex);
@@ -173,15 +169,15 @@ inline std::wstring GetValue(const std::wstring& key) {
     auto it = g_values.find(key);
     return it == g_values.end() ? L"" : it->second;
 }
+inline std::wstring GetRuntimeValue(const std::wstring& key) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_runtimeValues.find(key);
+    return it == g_runtimeValues.end() ? L"" : it->second;
+}
 inline void SetValue(const std::wstring& key, const std::wstring& value) {
     std::lock_guard lock(g_mutex);
     g_runtimeValues[key] = value;
     SaveRuntimeLocked();
-}
-inline std::wstring GetRuntimeValue(const std::wstring& key) {
-    std::lock_guard lock(g_mutex);
-    auto it = g_runtimeValues.find(key);
-    return it == g_runtimeValues.end() ? L\"\" : it->second;
 }
 inline std::wstring GetConfigPathValue() {
     std::lock_guard lock(g_mutex);
@@ -205,7 +201,7 @@ inline int Wh_GetIntSetting(PCWSTR key) {
     return _wtoi(value.c_str());
 }
 inline int Wh_GetIntValue(PCWSTR key, int defaultValue) {
-    const std::wstring value = DynamicDockStandalone::GetValue(key ? key : L"");
+    const std::wstring value = DynamicDockStandalone::GetRuntimeValue(key ? key : L"");
     if (value.empty()) return defaultValue;
     if (_wcsicmp(value.c_str(), L"true") == 0) return 1;
     if (_wcsicmp(value.c_str(), L"false") == 0) return 0;
