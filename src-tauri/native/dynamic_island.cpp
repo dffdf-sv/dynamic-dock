@@ -18223,6 +18223,67 @@ void AdjustSystemVolumeForKey(DWORD key) {
     }
 }
 
+void ToggleQuickControlsTile(int tile) {
+    const Settings settings = GetSettingsCopy();
+    switch (tile) {
+        case 0:
+            ToggleQuickControlRadio(winrt::Windows::Devices::Radios::RadioKind::WiFi);
+            return;
+        case 1:
+            ToggleQuickControlRadio(winrt::Windows::Devices::Radios::RadioKind::Bluetooth);
+            return;
+        case 2: {
+            const bool enabled = !settings.w11Style;
+            Wh_SetIntValue(L"W11StyleOverride", enabled ? 1 : 0);
+            Wh_SetIntValue(L"NotchStyleOverride", 0);
+            LoadSettings();
+            break;
+        }
+        case 3: {
+            if (IsBottomPosition(settings.position)) return;
+            const bool enabled = !settings.notchStyle;
+            Wh_SetIntValue(L"NotchStyleOverride", enabled ? 1 : 0);
+            Wh_SetIntValue(L"W11StyleOverride", 0);
+            LoadSettings();
+            break;
+        }
+        case 4: {
+            const int effective = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
+                ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
+                : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
+            Wh_SetIntValue(L"ExpandOnHoverOverride", effective ? 0 : 1);
+            LoadSettings();
+            break;
+        }
+        case 5:
+            Wh_SetIntValue(L"Modules.ShowSeconds", settings.showSeconds ? 0 : 1);
+            LoadSettings();
+            break;
+        default:
+            return;
+    }
+    g_layoutDirty = true;
+    TriggerNudge();
+}
+
+int QuickControlsSliderKind(const MediaContentPoint& point) {
+    if (!point.valid) return 0;
+    if (point.y >= 119.0f && point.y <= 139.0f) return 1;
+    if (point.y >= 149.0f && point.y <= 169.0f) return 2;
+    return 0;
+}
+
+void UpdateQuickControlsSlider(int slider, const MediaContentPoint& point) {
+    if (slider == 0 || !point.valid || point.width <= 160.0f) return;
+    const float left = 105.0f;
+    const float right = point.width - 54.0f;
+    const int percent = ClampInt(static_cast<int>(std::lround(
+        Clamp((point.x - left) / std::max(1.0f, right - left), 0.0f, 1.0f) * 100.0f)), 0, 100);
+    if (slider == 1) SetSystemVolumePercent(percent);
+    else if (slider == 2) SetPanelBrightness(percent);
+}
+
+
 // ---- Privacy indicator helpers ----
 std::wstring CleanActiveAppName(const std::wstring& raw) {
     std::wstring name;
