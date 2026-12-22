@@ -148,9 +148,20 @@ inline void Initialize() {
     g_values.clear();
     LoadDefaultsLocked();
     LoadUserFileLocked();
+
+    // Older standalone builds forcibly disabled the volume module for the
+    // Bloom-style right-edge OSD. Migrate that old default once, while keeping
+    // any later user choice intact.
+    const bool volumeSideOsmigrated =
+        g_values[L"App.VolumeSideOsdMigrated"] == L"true";
+    if (!volumeSideOsmigrated) {
+        g_values[L"Modules.Volume"] = L"true";
+        g_values[L"App.VolumeSideOsdMigrated"] = L"true";
+    }
+
     g_runtimeValues.clear();
     LoadRuntimeFileLocked();
-    if (!std::filesystem::exists(std::filesystem::path(g_configPath), ec)) SaveLocked();
+    if (!volumeSideOsmigrated || !std::filesystem::exists(std::filesystem::path(g_configPath), ec)) SaveLocked();
 }
 inline void Reload() {
     std::lock_guard lock(g_mutex);
