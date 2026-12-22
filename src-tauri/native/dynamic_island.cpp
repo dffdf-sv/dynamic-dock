@@ -36437,7 +36437,7 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         bool isTransientAlert = (primary.kind == IslandKind::Clipboard ||
                                  primary.kind == IslandKind::Notification ||
-                                 (primary.kind == IslandKind::Volume || primary.kind == IslandKind::Brightness) ||
+                                 primary.kind == IslandKind::Volume ||
                                  primary.kind == IslandKind::Brightness ||
                                  primary.kind == IslandKind::BatteryLow ||
                                  primary.kind == IslandKind::CapsLock ||
