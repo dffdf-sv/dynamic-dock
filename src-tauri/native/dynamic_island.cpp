@@ -35560,6 +35560,17 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
 
                 const int currentTab = NormalizedTabIndex(settings);
+                if (settings.quickControls && currentTab == QuickControlsTabIndex(settings, mediaActive)) {
+                    const MediaContentPoint quickPoint = MediaContentFromClient(xPos, yPos);
+                    const int slider = QuickControlsSliderKind(quickPoint);
+                    if (slider != 0) {
+                        g_quickControlsDrag = slider;
+                        SetCapture(hwnd);
+                        UpdateQuickControlsSlider(slider, quickPoint);
+                        g_layoutDirty = true;
+                        return 0;
+                    }
+                }
                 if (mediaActive && currentTab == MediaTabIndex(settings)) {
                     const MediaContentPoint cp = MediaContentFromClient(xPos, yPos);
 
@@ -35603,6 +35614,17 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             const int xPos = GET_X_LPARAM(lParam);
             const int yPos = GET_Y_LPARAM(lParam);
+
+            if (g_quickControlsDrag != 0) {
+                if (wParam & MK_LBUTTON) {
+                    UpdateQuickControlsSlider(g_quickControlsDrag, MediaContentFromClient(xPos, yPos));
+                    g_layoutDirty = true;
+                } else {
+                    g_quickControlsDrag = 0;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                }
+                return 0;
+            }
 
             if (g_lookupUi.open) {
                 HandleLookupMouseMove(xPos, yPos);
@@ -35770,10 +35792,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_CANCELMODE:
             g_pressedMicDot = {};
+            g_quickControlsDrag = 0;
             break;
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
                 g_pressedMicDot = {};
+                g_quickControlsDrag = 0;
                 if (g_scrubbing.exchange(false)) {
                     g_layoutDirty = true;
                 }
@@ -35788,6 +35812,14 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_LBUTTONUP:
             {
+                if (g_quickControlsDrag != 0) {
+                    const int slider = std::exchange(g_quickControlsDrag, 0);
+                    UpdateQuickControlsSlider(slider,
+                        MediaContentFromClient(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)));
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    g_layoutDirty = true;
+                    return 0;
+                }
                 if (g_pressedMicDot.r > 0) {
                     const auto pressed = g_pressedMicDot;
                     g_pressedMicDot = {};
@@ -35862,22 +35894,24 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 mediaActive = !kinds.empty() && kinds.front() == IslandKind::Media;
                 }
 
-                // Quick Controls are presented as an island dashboard tab. Each tile opens
-                // the corresponding Windows control page rather than faking a toggle state.
-                if (settings.quickControls && NormalizedTabIndex(settings) == QuickControlsTabIndex(settings, mediaActive)) {
+                // Quick Controls now own radio toggles and island preferences;
+                // the volume and brightness tracks are handled by the drag path above.
+                if (settings.quickControls &&
+                    NormalizedTabIndex(settings) == QuickControlsTabIndex(settings, mediaActive)) {
                     const MediaContentPoint quickPoint = MediaContentFromClient(xPos, yPos);
-                    if (quickPoint.valid && quickPoint.y >= 42.0f && quickPoint.y < 168.0f) {
-                        const int row = static_cast<int>((quickPoint.y - 42.0f) / 42.0f);
-                        const int col = quickPoint.x < quickPoint.width * 0.5f ? 0 : 1;
-                        const int choice = row * 2 + col;
-                        const wchar_t* pages[] = {
-                            L"ms-settings:network-wifi", L"ms-settings:bluetooth",
-                            L"ms-settings:sound", L"ms-settings:display",
-                            L"ms-settings:notifications", L"ms-settings:powersleep"
-                        };
-                        if (choice >= 0 && choice < 6) {
-                            ShellExecuteW(nullptr, L"open", pages[choice], nullptr, nullptr, SW_SHOWNORMAL);
-                            return 0;
+                    if (quickPoint.valid && quickPoint.x >= 18.0f && quickPoint.x < quickPoint.width - 18.0f) {
+                        int row = -1;
+                        if (quickPoint.y >= 39.0f && quickPoint.y < 71.0f) row = 0;
+                        else if (quickPoint.y >= 77.0f && quickPoint.y < 109.0f) row = 1;
+                        if (row >= 0) {
+                            const float tileW = (quickPoint.width - 50.0f) / 3.0f;
+                            const float pitch = tileW + 7.0f;
+                            const float relativeX = quickPoint.x - 18.0f;
+                            const int col = static_cast<int>(relativeX / pitch);
+                            if (col >= 0 && col < 3 && relativeX - col * pitch <= tileW) {
+                                ToggleQuickControlsTile(row * 3 + col);
+                                return 0;
+                            }
                         }
                     }
                 }
