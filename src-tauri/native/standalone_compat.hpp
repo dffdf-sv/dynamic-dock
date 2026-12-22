@@ -150,10 +150,6 @@ inline void Initialize() {
     LoadUserFileLocked();
     g_runtimeValues.clear();
     LoadRuntimeFileLocked();
-    // Bloom-style Command Centre owns interactive volume/brightness controls.
-    // Suppress the separate Dynamic Island slider flyout banners.
-    g_values[L"Modules.Volume"] = L"false";
-    g_values[L"Modules.Brightness"] = L"false";
     if (!std::filesystem::exists(std::filesystem::path(g_configPath), ec)) SaveLocked();
 }
 inline void Reload() {
@@ -161,8 +157,6 @@ inline void Reload() {
     g_values.clear();
     LoadDefaultsLocked();
     LoadUserFileLocked();
-    g_values[L"Modules.Volume"] = L"false";
-    g_values[L"Modules.Brightness"] = L"false";
 }
 inline std::wstring GetValue(const std::wstring& key) {
     std::lock_guard lock(g_mutex);
