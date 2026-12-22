@@ -58,7 +58,7 @@ inline constexpr char kDefaultSettingsJson[] = R"DDDEFAULTS({
   "Modules.Media": "true",
   "Modules.MediaAutoExpand": "false",
   "Modules.MediaPillClock": "false",
-  "Modules.Volume": "false",
+  "Modules.Volume": "true",
   "Modules.Brightness": "false",
   "Modules.CapsLock": "true",
   "Modules.Battery": "true",
