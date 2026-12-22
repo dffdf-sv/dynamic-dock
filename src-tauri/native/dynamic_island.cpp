@@ -31334,7 +31334,7 @@ class Renderer {
         const std::wstring label = state.volume.deviceName.empty()
             ? std::wstring(Loc(L"Volume"))
             : state.volume.deviceName;
-        const wchar_t* glyph = muted ? L"\\uE74F" : (usingFluentIcons_ ? L"\\uE767" : L"\\uE993");
+        const wchar_t* glyph = muted ? L"\uE74F" : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
         DrawLevelBanner(rect, glyph, label, value,
                         Clamp(state.volume.displayPercent / 100.0f, 0.0f, 1.0f), muted);
     }
