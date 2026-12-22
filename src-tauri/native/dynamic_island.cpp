@@ -9309,6 +9309,8 @@ int ActiveTabCount(const Settings& settings) {
     if (settings.clipboardTab) ++count;
     if (settings.bluetoothTab) ++count;
     if (settings.quickControls) ++count;
+    // The media player gets a separate Clock tab in addition to its own tab.
+    if (g_lyricsTabAvailable.load(std::memory_order_relaxed)) ++count;
     if (settings.lyrics && g_lyricsTabAvailable.load(std::memory_order_relaxed)) ++count;
     return count;
 }
@@ -18049,6 +18051,8 @@ int ReadPanelBrightness(bool onAc) {
     return ClampInt(level, 0, 100);
 }
 
+void UpdateBrightnessSnapshot();
+
 void SetPanelBrightness(int percent) {
     constexpr DWORD kIoctlQueryDisplayBrightness = 0x230498;
     constexpr DWORD kIoctlSetDisplayBrightness = 0x23049C;
@@ -24067,6 +24071,15 @@ class Renderer {
     // instead of the flat single-fill look it had before. Deliberately absent:
     // any bright rim, hairline or sheen tracing the island's edge.
     void DrawPillSurface(D2D1_RECT_F rect, float radius, IslandKind kind, const Settings& settings) {
+        // Volume and brightness are dedicated side OSDs: keep them true black
+        // regardless of the user's theme, blur material, accent or opacity.
+        if (kind == IslandKind::Volume || kind == IslandKind::Brightness) {
+            if (ID2D1SolidColorBrush* black = AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f))) {
+                FillIslandShape(rect, radius, settings.w11Style, settings.notchStyle, black);
+            }
+            return;
+        }
+
         // The dark tint scrim exists to deepen an opaque background. With a real
         // backdrop enabled it would just mud up the blur, so it is skipped.
         if (tintBrush_ && settings.backdropMaterial == BackdropMaterial::None) {
@@ -27965,6 +27978,7 @@ class Renderer {
             if (settings.clipboardTab) activeTabs.push_back(9);       // Clipboard
             if (settings.bluetoothTab) activeTabs.push_back(6);
             if (settings.quickControls) activeTabs.push_back(10);
+            activeTabs.push_back(11);  // Clock, separate from the media player
             if (settings.lyrics && !lyricsFirst) activeTabs.push_back(5);  // Lyrics (last)
 
             // Same settings object as the list above, so the index can't be
@@ -28224,6 +28238,10 @@ class Renderer {
                 DrawTransfersDashboard(state, rect, settings, now, 1.0f);
             } else if (activeTabId == 10) {
                 DrawQuickControlsDashboard(state, settings, rect, 1.0f);
+            } else if (activeTabId == 11) {
+                SYSTEMTIME local = {};
+                GetLocalTime(&local);
+                DrawTimeDashboard(state, rect, settings, now, 1.0f, local, !tabAnimating_);
             } else if (activeTabId == 5) {
                 // Laid out at the final expanded size and pinned to the top, so growing
                 // the island only reveals the lyrics instead of sliding them around.
