@@ -18109,9 +18109,11 @@ void UpdateBrightnessSnapshot() {
     // not the user moving the slider, so that sample only resets the baseline.
     const bool changed = g_brightnessInitialized && level != g_lastBrightness &&
                          power.ACLineStatus == g_brightnessPowerSource;
+    // Keep the Quick Controls slider in sync even on the initial baseline sample;
+    // only an actual user change surfaces the temporary side OSD.
+    g_state.brightness.percent = level;
     if (changed && CurrentSettings()->brightness) {
         g_state.brightness.active = true;
-        g_state.brightness.percent = level;
         g_state.brightness.expiresAt = NowSeconds() + 1.8;
         TriggerNudge();
     }
@@ -26075,7 +26077,7 @@ class Renderer {
 
         drawSlider(rect.top + 119.0f * scale, L"Volume", state.volume.percent, true);
         drawSlider(rect.top + 149.0f * scale, L"Brightness", state.brightness.percent,
-                   state.brightness.percent >= 0);
+                   g_brightnessInitialized);
         textBrush_->SetOpacity(0.96f);
         mutedBrush_->SetOpacity(0.75f);
     }
