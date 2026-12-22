@@ -262,3 +262,15 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
 .bloom-toggles .checkbox-field { min-height: 48px; padding: 0 13px; color: var(--text); font-size: 11px; }
 .bloom-toggles .toggle { margin-left: auto; }
 .range-grid + .bloom-toggles { margin-top: 12px; }
+
+.shortcut-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.shortcut-card { display: flex; min-width: 0; flex-direction: column; gap: 13px; padding: 15px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface-raised); }
+.shortcut-card-heading { display: flex; flex-direction: column; gap: 5px; }
+.shortcut-card-heading strong { color: var(--text); font-size: 12px; font-weight: 650; }
+.shortcut-card-heading small { color: var(--muted); font-size: 10px; line-height: 1.45; }
+.shortcut-card .field select { width: 100%; height: 40px; padding: 0 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--surface-raised); font-size: 11px; }
+.shortcut-card .checkbox-field { min-height: 40px; padding: 0 11px; color: var(--text); }
+.windhawk-actions { display: flex; margin-top: 18px; }
+.primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; padding: 0 16px; border: 1px solid var(--accent-border); border-radius: 11px; color: #fff; background: var(--accent); font-size: 11px; font-weight: 650; box-shadow: 0 8px 22px var(--accent-soft); transition: transform .16s ease, filter .16s ease; }
+.primary-button:hover { transform: translateY(-1px); filter: brightness(1.08); }
+@media (max-width: 940px) { .shortcut-list { grid-template-columns: 1fr; } }
