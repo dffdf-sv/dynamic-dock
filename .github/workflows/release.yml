@@ -1,0 +1,161 @@
+name: Build and publish Dynamic Dock release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (vMAJOR.MINOR.PATCH, e.g. v0.1.0)
+        required: true
+        default: "v0.1.0"
+        type: string
+      prerelease:
+        description: Publish as a pre-release
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: Prepare release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      source_ref: ${{ steps.version.outputs.source_ref }}
+      target_sha: ${{ steps.version.outputs.target_sha }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
+        run: |
+          VERSION="${INPUT_VERSION#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '$INPUT_VERSION'. Use vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows x64 installers
+    needs: prepare-release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_ref }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Set package versions
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          npm pkg set "version=$version"
+
+          $tauriPath = "src-tauri/tauri.conf.json"
+          $tauriConfig = Get-Content $tauriPath -Raw | ConvertFrom-Json
+          $tauriConfig.version = $version
+          $tauriConfig | ConvertTo-Json -Depth 50 | Set-Content -Path $tauriPath -Encoding utf8
+
+          $cargoPath = "src-tauri/Cargo.toml"
+          $cargoLines = Get-Content $cargoPath
+          $insidePackage = $false
+          $versionUpdated = $false
+          for ($i = 0; $i -lt $cargoLines.Length; $i++) {
+            if ($cargoLines[$i] -eq "[package]") {
+              $insidePackage = $true
+              continue
+            }
+            if ($insidePackage -and $cargoLines[$i] -match '^\[') { break }
+            if ($insidePackage -and $cargoLines[$i] -match '^version\s*=') {
+              $cargoLines[$i] = 'version = "' + $version + '"'
+              $versionUpdated = $true
+              break
+            }
+          }
+          if (-not $versionUpdated) { throw "Could not update the Cargo package version." }
+          Set-Content -Path $cargoPath -Value $cargoLines -Encoding utf8
+
+      - name: Configure native island helper
+        run: cmake -S src-tauri/native -B src-tauri/native/build -A x64
+      - name: Build native island helper
+        run: cmake --build src-tauri/native/build --config Release --parallel
+      - name: Install frontend dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build NSIS and MSI installers
+        run: npm run tauri -- build
+      - name: Collect installers and checksums
+        shell: pwsh
+        run: |
+          $assets = @()
+          $assets += Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
+          $assets += Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
+          if ($assets.Count -lt 2) { throw "Expected both NSIS and MSI installers; found $($assets.Count)." }
+
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          foreach ($asset in $assets) { Copy-Item $asset.FullName "release-assets/" }
+
+          Get-ChildItem "release-assets/*" -File |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $([System.IO.Path]::GetFileName($_.Path))" } |
+            Set-Content "release-assets/SHA256SUMS.txt"
+      - name: Upload release build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dynamic-Dock-Windows-x64
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare-release, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Windows installers
+        uses: actions/download-artifact@v4
+        with:
+          name: Dynamic-Dock-Windows-x64
+          path: release-assets
+      - name: Create release and attach installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          TARGET_SHA: ${{ needs.prepare-release.outputs.target_sha }}
+          RELEASE_PRERELEASE: ${{ needs.prepare-release.outputs.prerelease }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            ASSET_COUNT=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')
+            if [[ "$ASSET_COUNT" -gt 0 ]]; then
+              echo "::error::Release $RELEASE_TAG already has assets. Choose a new version."
+              exit 1
+            fi
+            echo "Found an empty release from an earlier failed attempt."
+            if [[ "$RELEASE_PRERELEASE" == "true" ]]; then gh release edit "$RELEASE_TAG" --prerelease; fi
+          else
+            CREATE_ARGS=("$RELEASE_TAG" --title "Dynamic Dock $RELEASE_TAG" --generate-notes --target "$TARGET_SHA")
+            if [[ "$RELEASE_PRERELEASE" == "true" ]]; then CREATE_ARGS+=(--prerelease); fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/*
