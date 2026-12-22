@@ -12190,7 +12190,7 @@ inline bool UsesFixedStage(const Settings&) {
     return true;
 }
 
-StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH, bool volumeSide = false) {
+StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH, bool sideOsd = false) {
     StageLayout s;
     const bool flushTop = settings.notchStyle || settings.borderMergedMode;
     pillW = std::max(pillW, 0.0f);
@@ -12211,9 +12211,9 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     s.width = static_cast<int>(std::ceil(kStageContentWidth * settings.sizeScale + kRenderPadX * 2.0f));
     s.height = static_cast<int>(std::ceil(kStageContentHeight * settings.sizeScale + kRenderPadY * 2.0f));
 
-    // Volume uses a compact side OSD, vertically centred at the right edge.
+    // System level alerts use compact side OSDs, vertically centred at the right edge.
     // The main island and all other activity pills retain their configured anchor.
-    if (volumeSide) {
+    if (sideOsd) {
         s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
         s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW;
         s.origin.y = work.top + (work.bottom - work.top - s.height) / 2;
@@ -22427,7 +22427,7 @@ class Renderer {
             height = std::min(height, kStageContentHeight * settings.sizeScale);
         }
 
-        const StageLayout stage = ComputeStageLayout(settings, width, height, primary.kind == IslandKind::Volume);
+        const StageLayout stage = ComputeStageLayout(settings, width, height, (primary.kind == IslandKind::Volume || primary.kind == IslandKind::Brightness));
         const int pixelWidth = stage.width;
         const int pixelHeight = stage.height;
 
@@ -31324,74 +31324,19 @@ class Renderer {
     }
 
     void DrawVolume(const SharedState& state, D2D1_RECT_F rect) {
-        if (rect.bottom - rect.top < 24.0f || rect.right - rect.left < 140.0f) return;
         const bool muted = state.volume.muted || state.volume.percent == 0;
-        const float cy = (rect.top + rect.bottom) * 0.5f;
-        const float badgeSz = (rect.bottom - rect.top) - 16.0f;
-        D2D1_RECT_F badge = D2D1::RectF(rect.left + 14, cy - badgeSz * 0.5f,
-                                        rect.left + 14 + badgeSz, cy + badgeSz * 0.5f);
-        const float br = badgeSz * 0.35f; // Softer squircle corners
-
-        ComPtr<ID2D1SolidColorBrush> badgeBg;
-        target_->CreateSolidColorBrush(material_.raisedStrong, &badgeBg);
-        target_->FillRoundedRectangle(D2D1::RoundedRect(badge, br, br), badgeBg.Get());
-
-        const wchar_t* glyph = muted ? L"\uE74F" : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
-        textBrush_->SetOpacity(0.95f);
-
-        if (iconFormat_) {
-            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-
-            target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(), badge,
-                               textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        }
-
-        const float tx = badge.right + 14;
-        D2D1_RECT_F labelRect = D2D1::RectF(tx, cy - 13.0f, rect.right - 58, cy + 3.0f);
-        mutedBrush_->SetOpacity(0.50f);
-        const std::wstring deviceLabel =
-            state.volume.deviceName.empty() ? std::wstring(Loc(L"Volume")) : state.volume.deviceName;
-        target_->DrawTextW(deviceLabel.c_str(), static_cast<UINT32>(deviceLabel.size()),
-                           smallTextFormat_.Get(), labelRect, mutedBrush_.Get(),
-                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
         wchar_t value[32] = {};
         if (muted) {
             wcscpy_s(value, ARRAYSIZE(value), Loc(L"Muted"));
         } else {
             swprintf_s(value, L"%d%%", state.volume.percent);
         }
-        D2D1_RECT_F valueRect = D2D1::RectF(rect.right - 58, cy - 13.0f, rect.right - 14, cy + 3.0f);
-        target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
-                           valueRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        textBrush_->SetOpacity(0.90f);
-
-        D2D1_RECT_F track = D2D1::RectF(tx, cy + 7.0f, rect.right - 14, cy + 12.0f);
-        // Shared accent track, so the volume bar matches the media scrubber.
-        const float pct = Clamp(state.volume.displayPercent / 100.0f, 0.0f, 1.0f);
-        if (muted) {
-            // Muted still shows the level, just drained of colour.
-            ComPtr<ID2D1SolidColorBrush> trackBrush;
-            if (SUCCEEDED(target_->CreateSolidColorBrush(material_.raisedStrong, &trackBrush)) && trackBrush) {
-                target_->FillRoundedRectangle(D2D1::RoundedRect(track, 2.5f, 2.5f), trackBrush.Get());
-            }
-            D2D1_RECT_F fill = D2D1::RectF(track.left, track.top,
-                                           track.left + (track.right - track.left) * pct,
-                                           track.bottom);
-            ComPtr<ID2D1SolidColorBrush> dim;
-            if (SUCCEEDED(target_->CreateSolidColorBrush(
-                    WithAlpha(material_.textSecondary, 0.35f), &dim)) && dim) {
-                target_->FillRoundedRectangle(D2D1::RoundedRect(fill, 2.5f, 2.5f), dim.Get());
-            }
-        } else {
-            DrawAccentTrack(track, pct, 2.5f);
-        }
-        accentBrush_->SetOpacity(1.0f);
-        mutedBrush_->SetOpacity(0.58f);
+        const std::wstring label = state.volume.deviceName.empty()
+            ? std::wstring(Loc(L"Volume"))
+            : state.volume.deviceName;
+        const wchar_t* glyph = muted ? L"\\uE74F" : (usingFluentIcons_ ? L"\\uE767" : L"\\uE993");
+        DrawLevelBanner(rect, glyph, label, value,
+                        Clamp(state.volume.displayPercent / 100.0f, 0.0f, 1.0f), muted);
     }
 
     void DrawTimer(const SharedState& state, D2D1_RECT_F rect) {
@@ -36428,7 +36373,7 @@ DWORD WINAPI RenderThreadProc(void*) {
         // is a big fixed stage now, so its own rect says nothing about where the pill is.
         const bool flushTopNow = frameSettings->notchStyle || frameSettings->borderMergedMode;
         const StageLayout hoverStage =
-            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value, primary.kind == IslandKind::Volume);
+            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value, (primary.kind == IslandKind::Volume || primary.kind == IslandKind::Brightness));
         const float hoverTop = hoverStage.pillTop +
             (flushTopNow ? std::max(0.0f, nudgeSpring.value) : nudgeSpring.value);
         RECT pillRect = {
@@ -36492,7 +36437,7 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         bool isTransientAlert = (primary.kind == IslandKind::Clipboard ||
                                  primary.kind == IslandKind::Notification ||
-                                 primary.kind == IslandKind::Volume ||
+                                 (primary.kind == IslandKind::Volume || primary.kind == IslandKind::Brightness) ||
                                  primary.kind == IslandKind::Brightness ||
                                  primary.kind == IslandKind::BatteryLow ||
                                  primary.kind == IslandKind::CapsLock ||
