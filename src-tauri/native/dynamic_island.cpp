@@ -18277,18 +18277,6 @@ void ToggleQuickControlsTile(int tile) {
             LoadSettings();
             break;
         default:
-            const int effective = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
-                ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
-                : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
-            Wh_SetIntValue(L"ExpandOnHoverOverride", effective ? 0 : 1);
-            LoadSettings();
-            break;
-        }
-        case 5:
-            Wh_SetIntValue(L"Modules.ShowSeconds", settings.showSeconds ? 0 : 1);
-            LoadSettings();
-            break;
-        default:
             return;
     }
     g_layoutDirty = true;
