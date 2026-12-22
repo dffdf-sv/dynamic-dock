@@ -10,6 +10,12 @@
 #endif
 
 #define NOMINMAX
+#ifndef VK_BRIGHTNESS_DOWN
+#define VK_BRIGHTNESS_DOWN 0xF50
+#endif
+#ifndef VK_BRIGHTNESS_UP
+#define VK_BRIGHTNESS_UP 0xF51
+#endif
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -33392,10 +33398,27 @@ static void PublishLockToggles() {
 }
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION) {
+        auto* kbd = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
         if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
-            auto* kbd = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
             if (kbd->vkCode == VK_CAPITAL || kbd->vkCode == VK_NUMLOCK) {
                 PublishLockToggles();
+            }
+        } else if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+                   (kbd->flags & LLKHF_INJECTED) == 0) {
+            const DWORD key = kbd->vkCode;
+            const auto settings = CurrentSettings();
+            const bool volumeKey = key == VK_VOLUME_UP || key == VK_VOLUME_DOWN || key == VK_VOLUME_MUTE;
+            const bool brightnessKey = key == VK_BRIGHTNESS_UP || key == VK_BRIGHTNESS_DOWN;
+            const bool wanted = settings && ((volumeKey && settings->volume) ||
+                                             (brightnessKey && settings->brightness));
+            if (wanted) {
+                if (HWND hwnd = g_hwnd) {
+                    if (PostMessageW(hwnd, WM_APP_SYSTEM_CONTROL, key, 0)) {
+                        // Consume the hardware key so Explorer's own volume /
+                        // brightness OSD never appears over Dynamic Dock.
+                        return 1;
+                    }
+                }
             }
         }
     }
@@ -33406,9 +33429,9 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
 // on the desktop, so it is only installed while it has something to report. The
 // hook exists solely to notice Caps Lock and Num Lock for the indicator pill;
 // with that module off it was still running for nothing.
-static bool CapsLockHookWanted() {
+static bool KeyboardHookWanted() {
     std::lock_guard lock(g_settingsMutex);
-    return g_settings.capsLock;
+    return g_settings.capsLock || g_settings.volume || g_settings.brightness;
 }
 
 // Wakes the keyboard thread so it re-evaluates whether the hook is needed.
@@ -33428,7 +33451,7 @@ DWORD WINAPI KeyboardThreadProc(void*) {
     lastLockToggles = ReadLockToggles();
     bool quit = false;
     while (!quit && WaitForSingleObject(g_stopEvent, 0) == WAIT_TIMEOUT) {
-        const bool wanted = CapsLockHookWanted();
+        const bool wanted = KeyboardHookWanted();
         if (wanted && !g_keyboardHook) {
             g_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
             if (!g_keyboardHook) {
@@ -35211,6 +35234,18 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ApplyBackdropMaterial(hwnd);
             return 0;
 
+        case WM_APP_SYSTEM_CONTROL: {
+            const DWORD key = static_cast<DWORD>(wParam);
+            if (key == VK_VOLUME_UP || key == VK_VOLUME_DOWN || key == VK_VOLUME_MUTE) {
+                AdjustSystemVolumeForKey(key);
+            } else if (key == VK_BRIGHTNESS_UP || key == VK_BRIGHTNESS_DOWN) {
+                SYSTEM_POWER_STATUS power{};
+                GetSystemPowerStatus(&power);
+                const int current = ReadPanelBrightness(power.ACLineStatus != 0);
+                if (current >= 0) SetPanelBrightness(current + (key == VK_BRIGHTNESS_UP ? 5 : -5));
+            }
+            return 0;
+        }
 
         case WM_APP_CAPSLOCK: {
             if (!settings.capsLock) return 0;
