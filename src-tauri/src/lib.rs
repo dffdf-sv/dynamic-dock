@@ -36,10 +36,16 @@ fn locate_native_helper(app: &AppHandle) -> Option<PathBuf> {
         if let Some(parent) = executable.parent() {
             candidates.push(parent.join("native").join("dynamic-island-native.exe"));
             candidates.push(parent.join("dynamic-island-native.exe"));
+            if let Some(grandparent) = parent.parent() {
+                candidates.push(grandparent.join("native").join("dynamic-island-native.exe"));
+            }
         }
     }
 
     if let Ok(current_dir) = env::current_dir() {
+        // Cargo may start Tauri with either the repository root or src-tauri as
+        // its working directory, so probe both layouts for local development.
+        candidates.push(current_dir.join("native").join("dynamic-island-native.exe"));
         candidates.push(current_dir.join("src-tauri").join("native").join("dynamic-island-native.exe"));
     }
 
