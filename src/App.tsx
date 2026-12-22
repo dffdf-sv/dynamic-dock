@@ -291,6 +291,7 @@ export default function App() {
   const [micMuteModifiers, setMicMuteModifiers] = useState("ctrl_alt");
   const [micMuteKey, setMicMuteKey] = useState("");
 
+  const notchMode = shape === "notch";
   const enabledCount = useMemo(
     () => modules.filter((item) => (settings[item.key] ?? (item.defaultOn ? "true" : "false")) === "true").length,
     [settings],
@@ -530,7 +531,22 @@ export default function App() {
               <div className="section-heading"><div><h2>Island layout</h2><p>Changes are saved and applied by the native helper.</p></div></div>
               <div className="form-grid">
                 <label className="field"><span>Screen position</span><select value={position} onChange={(event) => { setPosition(event.target.value); void saveSetting("Appearance.Position", event.target.value); }}><option value="top-center">Top centre</option><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom-center">Bottom centre</option><option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option></select></label>
-                <label className="field"><span>Island shape</span><select value={shape} onChange={(event) => { setShape(event.target.value); void saveSetting("Appearance.ShapeStyle", event.target.value); }}><option value="default">Pill</option><option value="notch">macOS Notch</option><option value="w11">Windows 11</option></select></label>
+                <label className="field checkbox-field island-type-toggle">
+                  <span className="island-type-copy"><strong>Island type</strong><small>{notchMode ? "Notch mode" : "Pill mode"}</small></span>
+                  <button
+                    className={`toggle ${notchMode ? "on" : ""}`}
+                    role="switch"
+                    aria-checked={notchMode}
+                    aria-label="Notch mode"
+                    title={position.startsWith("bottom") ? "Notch mode requires a top screen position" : "Toggle Notch mode"}
+                    disabled={position.startsWith("bottom")}
+                    onClick={() => {
+                      const next = notchMode ? "default" : "notch";
+                      setShape(next);
+                      void saveSetting("Appearance.ShapeStyle", next);
+                    }}
+                  ><span /></button>
+                </label>
               </div>
 
               <div className="section-heading"><div><h2>Size & typography</h2><p>Adjust the island independently from Windows display scaling.</p></div></div>

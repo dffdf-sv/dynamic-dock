@@ -8592,7 +8592,7 @@ namespace LookupLayout {
 
     // Search panel
     constexpr float kFieldTop = kPadTop;
-    constexpr float kFieldH = 36.0f;
+    constexpr float kFieldH = 48.0f;
     constexpr float kFieldGap = 10.0f;
     constexpr float kBelowField = kFieldTop + kFieldH + kFieldGap;  // where content under the box starts
     constexpr float kSectionH = 18.0f;   // "Recent ... Clear" header band
@@ -13863,7 +13863,7 @@ DWORD WINAPI MediaThreadProc(void*) {
             if (isDifferentTrack) {
                 next.titleChangedAt = NowSeconds();
                 trackJustChanged = true;
-                if (!g_pinnedExpanded.load()) g_idleTab = 0;
+                if (!g_pinnedExpanded.load()) g_idleTab = MediaTabIndex(GetSettingsCopy());
             }
 
             if (!next.sourceIcon &&
@@ -28335,7 +28335,8 @@ class Renderer {
         if (collapsedAlpha > 0.01f && mask && layer && !g_trayDragOver.load(std::memory_order_relaxed)) {
             // A transfer ring beside the visualiser: expanding opens on Transfers, like the idle island does.
             const bool transferRing = settings.transfers && settings.transfersInPill && !state.traffic.items.empty();
-            g_idleTab = transferRing ? std::max(0, TransfersTabIndexIn(settings, true)) : 0;
+            g_idleTab = transferRing ? std::max(0, TransfersTabIndexIn(settings, true))
+                                     : (state.media.playing ? MediaTabIndex(settings) : 0);
             ResetTabTransition();
             target_->PushLayer(D2D1::LayerParameters(rect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), collapsedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);;
 
@@ -32473,19 +32474,24 @@ class Renderer {
             rect.left + LookupLayout::kPadX, rect.top + LookupLayout::kFieldTop,
             rect.right - LookupLayout::kPadX,
             rect.top + LookupLayout::kFieldTop + LookupLayout::kFieldH);
-        DrawCard(field, 12.0f, true);
+        // Windows Search-inspired field: a long dark capsule with a thin outline.
+        DrawCard(field, 24.0f, true);
         const float midY = (field.top + field.bottom) * 0.5f;
+        mutedBrush_->SetOpacity(0.20f);
+        target_->DrawRoundedRectangle(D2D1::RoundedRect(field, 24.0f, 24.0f),
+                                      mutedBrush_.Get(), 1.0f);
+        mutedBrush_->SetOpacity(0.75f);
 
         accentBrush_->SetOpacity(0.95f);
-        DrawLookupGlyph(D2D1::Point2F(field.left + 19.0f, midY), 16.0f, 0, accentBrush_.Get());
+        DrawLookupGlyph(D2D1::Point2F(field.left + 23.0f, midY), 20.0f, 0, accentBrush_.Get());
         accentBrush_->SetOpacity(1.0f);
 
         // Key hint chip: "Esc" while empty, the return arrow once there is text.
-        const D2D1_RECT_F chip = D2D1::RectF(field.right - 44.0f, midY - 10.0f,
-                                             field.right - 12.0f, midY + 10.0f);
+        const D2D1_RECT_F chip = D2D1::RectF(field.right - 51.0f, midY - 11.0f,
+                                             field.right - 13.0f, midY + 11.0f);
         ComPtr<ID2D1SolidColorBrush> chipFill;
         if (SUCCEEDED(target_->CreateSolidColorBrush(material_.hairline, &chipFill)) && chipFill) {
-            target_->FillRoundedRectangle(D2D1::RoundedRect(chip, 6.0f, 6.0f), chipFill.Get());
+            target_->FillRoundedRectangle(D2D1::RoundedRect(chip, 9.0f, 9.0f), chipFill.Get());
         }
         mutedBrush_->SetOpacity(0.75f);
         if (ui.text.empty()) {
@@ -32502,8 +32508,8 @@ class Renderer {
                             mutedBrush_.Get());
         }
 
-        const float areaLeft = field.left + 38.0f;
-        const float areaRight = chip.left - 10.0f;
+        const float areaLeft = field.left + 48.0f;
+        const float areaRight = chip.left - 12.0f;
         const float areaW = std::max(8.0f, areaRight - areaLeft);
         float caretX = 0.0f;
         float scroll = 0.0f;
@@ -32544,8 +32550,8 @@ class Renderer {
         if (!ui.selectAll && LookupCaretVisible(now, ui.caretResetAt)) {
             const float cx = areaLeft + 1.0f + caretX - scroll;
             accentBrush_->SetOpacity(0.95f);
-            target_->DrawLine(D2D1::Point2F(cx, midY - 9.0f), D2D1::Point2F(cx, midY + 9.0f),
-                              accentBrush_.Get(), 1.6f, RoundStroke());
+            target_->DrawLine(D2D1::Point2F(cx, midY - 10.0f), D2D1::Point2F(cx, midY + 10.0f),
+                              accentBrush_.Get(), 1.7f, RoundStroke());
             accentBrush_->SetOpacity(1.0f);
         }
         target_->PopAxisAlignedClip();
@@ -36550,6 +36556,7 @@ DWORD WINAPI RenderThreadProc(void*) {
     nudgeSpring.Reset(0.0f);
 
     IslandKind previousPrimary = IslandKind::Idle;
+    bool previousMediaPlaying = false;
     auto previousFrame = std::chrono::steady_clock::now();
     auto nextFrameTarget = previousFrame;
     double nextBatteryPoll = 0.0;
@@ -36786,6 +36793,8 @@ DWORD WINAPI RenderThreadProc(void*) {
 
         const bool pinned = g_pinnedExpanded.load();
 
+        const bool mediaPlayingNow = frameSettings->media &&
+                                     snapshot.media.available && snapshot.media.playing;
         if (primary.kind != previousPrimary) {
             if (primary.kind != IslandKind::Idle &&
                 !(frameSettings->stripMode && primary.kind == IslandKind::Media)) {
@@ -36793,8 +36802,20 @@ DWORD WINAPI RenderThreadProc(void*) {
                 nudgeSpring.velocity = 0.0f;
                 nudgeSpring.target = 0.0f;
             }
+            // Media view order is Clock, Media, Quick Controls. Start on Media
+            // only when playback is active; otherwise show the Clock page.
+            if (primary.kind == IslandKind::Media) {
+                g_idleTab = mediaPlayingNow ? MediaTabIndex(*frameSettings) : 0;
+            } else if (primary.kind == IslandKind::Idle) {
+                g_idleTab = 0;
+            }
             lastInteractionTime = now;
+        } else if (primary.kind == IslandKind::Media &&
+                   mediaPlayingNow != previousMediaPlaying) {
+            // Handle play/pause without waiting for a new track or a mode change.
+            g_idleTab = mediaPlayingNow ? MediaTabIndex(*frameSettings) : 0;
         }
+        previousMediaPlaying = mediaPlayingNow;
         previousPrimary = primary.kind;
 
         POINT cursor = {};

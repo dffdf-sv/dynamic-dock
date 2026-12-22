@@ -96,8 +96,48 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
 .note-card svg { flex:0 0 auto; margin-top:1px; color:var(--accent); }
 .module-toolbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
 .module-count { color:var(--muted); font-size:10px; }
-.search-box { display:flex; align-items:center; width:235px; height:35px; gap:8px; padding:0 10px; border:1px solid var(--line); border-radius:10px; color:var(--muted); background:var(--surface-raised); }
-.search-box input { width:100%; min-width:0; border:0; outline:none; color:var(--text); background:transparent; font-size:10px; }
+.search-box {
+  display:flex;
+  align-items:center;
+  width:clamp(280px, 42vw, 440px);
+  min-width:0;
+  height:48px;
+  gap:14px;
+  padding:0 17px;
+  border:1px solid rgba(255,255,255,.13);
+  border-radius:999px;
+  color:#35b9f2;
+  background:#202124;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.22);
+  transition:border-color .16s ease, box-shadow .16s ease;
+}
+.search-box:focus-within {
+  border-color:rgba(75,174,225,.58);
+  box-shadow:0 0 0 3px rgba(52,164,220,.12), inset 0 1px 2px rgba(0,0,0,.22);
+}
+.search-box svg {
+  width:21px;
+  height:21px;
+  flex:0 0 auto;
+  color:#35b9f2;
+  filter:drop-shadow(0 0 4px rgba(43,169,228,.22));
+}
+.search-box input {
+  width:100%;
+  min-width:0;
+  border:0;
+  outline:none;
+  color:#f1f3f4;
+  background:transparent;
+  font-size:14px;
+  font-weight:400;
+}
+.search-box input::placeholder { color:#9699a1; opacity:1; }
+.island-type-toggle { min-height:40px; }
+.island-type-copy { display:flex; min-width:0; flex-direction:column; gap:3px; color:var(--text); }
+.island-type-copy strong { font-size:11px; font-weight:600; }
+.island-type-copy small { color:var(--muted); font-size:9px; }
+.toggle:disabled { opacity:.42; cursor:not-allowed; }
 .search-box input::placeholder { color:var(--faint); }
 .module-list { display:flex; flex-direction:column; gap:7px; }
 .module-row { display:flex; align-items:center; min-height:66px; gap:12px; padding:10px 13px; border:1px solid var(--line); border-radius:14px; background:var(--surface-raised); }
