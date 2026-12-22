@@ -245,7 +245,7 @@ export default function App() {
                 <div><strong>{enabledCount} modules enabled</strong><small>Modules run independently and can be switched off at any time.</small></div>
                 <button className="secondary-button" onClick={() => setPage("modules")}>Configure</button>
               </div>
-              <div className="note-card"><ShieldCheck size={17} /><span>Volume and brightness change banners are disabled. Use the Sound and Display controls above for Windows settings; the island stays focused on media and system activity.</span></div>
+              <div className="note-card"><ShieldCheck size={17} /><span>Enable Volume indicator and Brightness indicator under Modules to show change banners on the island. The Sound and Display shortcuts currently open Windows controls; interactive sliders inside the island are not wired up yet.</span></div>
             </>
           )}
 
