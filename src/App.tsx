@@ -530,7 +530,15 @@ export default function App() {
               </div>
               <div className="section-heading"><div><h2>Island layout</h2><p>Changes are saved and applied by the native helper.</p></div></div>
               <div className="form-grid">
-                <label className="field"><span>Screen position</span><select value={position} onChange={(event) => { setPosition(event.target.value); void saveSetting("Appearance.Position", event.target.value); }}><option value="top-center">Top centre</option><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom-center">Bottom centre</option><option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option></select></label>
+                <label className="field"><span>Screen position</span><select value={position} onChange={(event) => {
+                  const nextPosition = event.target.value;
+                  setPosition(nextPosition);
+                  void saveSetting("Appearance.Position", nextPosition);
+                  if (nextPosition.startsWith("bottom") && shape === "notch") {
+                    setShape("default");
+                    void saveSetting("Appearance.ShapeStyle", "default");
+                  }
+                }}><option value="top-center">Top centre</option><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom-center">Bottom centre</option><option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option></select></label>
                 <label className="field checkbox-field island-type-toggle">
                   <span className="island-type-copy"><strong>Island type</strong><small>{islandTypeLabel}</small></span>
                   <button
