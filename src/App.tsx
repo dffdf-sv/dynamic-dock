@@ -50,6 +50,8 @@ const themeOptions: { id: Theme; label: string; color: string; description: stri
 
 const modules = [
   { key: "Modules.Media", label: "Media player", description: "Album art, playback, seeking and multiple media sources", icon: Music2, defaultOn: true },
+  { key: "Modules.Volume", label: "Volume indicator", description: "Show the native island volume level and mute banner when audio changes", icon: Headphones, defaultOn: false },
+  { key: "Modules.Brightness", label: "Brightness indicator", description: "Show brightness changes on supported built-in laptop displays", icon: Sun, defaultOn: false },
   { key: "Modules.Lyrics", label: "Live lyrics", description: "Synchronized lyrics, karaoke and collapsed pill lyrics", icon: Headphones, defaultOn: true },
   { key: "Modules.NotificationBanners", label: "Windows notifications", description: "Show Windows alerts on the island (requires Windows permission)", icon: ShieldCheck, defaultOn: true },
   { key: "Modules.Transfers", label: "Transfers", description: "Supported downloads, uploads and file-copy progress", icon: Download, defaultOn: true },
