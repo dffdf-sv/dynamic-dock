@@ -43,6 +43,9 @@
     "longDescription": "An expandable native Windows Dynamic Island, dock and quick control centre.",
     "resources": [
       "native/dynamic-island-native.exe"
+    ],
+    "icon": [
+      "icons/icon.ico"
     ]
   }
 }
