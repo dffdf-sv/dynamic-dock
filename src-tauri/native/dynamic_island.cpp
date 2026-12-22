@@ -13863,7 +13863,7 @@ DWORD WINAPI MediaThreadProc(void*) {
             if (isDifferentTrack) {
                 next.titleChangedAt = NowSeconds();
                 trackJustChanged = true;
-                if (!g_pinnedExpanded.load()) g_idleTab = MediaTabIndex(GetSettingsCopy());
+                if (!g_pinnedExpanded.load()) g_idleTab = 1; // Media is always page 1 after the Clock.
             }
 
             if (!next.sourceIcon &&
