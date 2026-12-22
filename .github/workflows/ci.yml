@@ -33,7 +33,6 @@ jobs:
         shell: pwsh
         run: |
           cmake --version
-          cl
       - name: Configure native island helper
         run: cmake -S src-tauri/native -B src-tauri/native/build -A x64
       - name: Build native island helper
