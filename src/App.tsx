@@ -95,7 +95,16 @@ export default function App() {
   const [sizeScale, setSizeScale] = useState("1.0");
   const [pillOpacity, setPillOpacity] = useState(96);
   const [textScale, setTextScale] = useState(100);
-  const [backdrop, setBackdrop] = useState("none");
+  const [backdrop, setBackdrop] = useState("acrylic");
+  const [backdropTint, setBackdropTint] = useState(55);
+  const [backdropFill, setBackdropFill] = useState(45);
+  const [tintIntensity, setTintIntensity] = useState(72);
+  const [accentBloom, setAccentBloom] = useState(100);
+  const [materialDepth, setMaterialDepth] = useState(true);
+  const [dropShadow, setDropShadow] = useState(true);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(true);
+  const [expandOnHover, setExpandOnHover] = useState(true);
+  const [autoHideFullscreen, setAutoHideFullscreen] = useState(true);
   const [animationStyle, setAnimationStyle] = useState("default");
   const [animationSpeed, setAnimationSpeed] = useState("normal");
   const [targetFps, setTargetFps] = useState("auto");
@@ -123,6 +132,15 @@ export default function App() {
       if (stored["Themes.PillOpacity"]) setPillOpacity(Number(stored["Themes.PillOpacity"]));
       if (stored["Themes.TextScale"]) setTextScale(Number(stored["Themes.TextScale"]));
       if (stored["Themes.BackdropMaterial"]) setBackdrop(stored["Themes.BackdropMaterial"]);
+      if (stored["Themes.BackdropTint"]) setBackdropTint(Number(stored["Themes.BackdropTint"]));
+      if (stored["Themes.BackdropFillOpacity"]) setBackdropFill(Number(stored["Themes.BackdropFillOpacity"]));
+      if (stored["Themes.TintIntensity"]) setTintIntensity(Number(stored["Themes.TintIntensity"]));
+      if (stored["Themes.AccentBloom"]) setAccentBloom(Number(stored["Themes.AccentBloom"]));
+      setMaterialDepth((stored["Themes.MaterialDepth"] ?? "true") === "true");
+      setDropShadow((stored["Themes.DropShadow"] ?? "true") === "true");
+      setAlwaysOnTop((stored["Behavior.AlwaysOnTop"] ?? "true") === "true");
+      setExpandOnHover((stored["Behavior.ExpandOnHover"] ?? "true") === "true");
+      setAutoHideFullscreen((stored["Behavior.AutoHideFullscreen"] ?? "true") === "true");
       if (stored["Animations.AnimationStyle"]) setAnimationStyle(stored["Animations.AnimationStyle"]);
       if (stored["Animations.AnimationSpeed"]) setAnimationSpeed(stored["Animations.AnimationSpeed"]);
       if (stored["Animations.TargetFPS"]) setTargetFps(stored["Animations.TargetFPS"]);
@@ -279,9 +297,9 @@ export default function App() {
 
               <div className="section-heading"><div><h2>Size & typography</h2><p>Adjust the island independently from Windows display scaling.</p></div></div>
               <div className="range-grid">
-                <RangeField label="Island scale" value={Number(sizeScale)} min={0.7} max={1.6} step={0.05} display={`${Math.round(Number(sizeScale) * 100)}%`} onChange={(value) => setSizeScale(String(value))} onCommit={() => void saveSetting("Appearance.SizeScale", sizeScale)} />
+                <RangeField label="Island scale" value={Number(sizeScale)} min={0.7} max={2.0} step={0.05} display={`${Math.round(Number(sizeScale) * 100)}%`} onChange={(value) => setSizeScale(String(value))} onCommit={() => void saveSetting("Appearance.SizeScale", sizeScale)} />
                 <RangeField label="Pill opacity" value={pillOpacity} min={35} max={100} step={1} display={`${pillOpacity}%`} onChange={(value) => setPillOpacity(value)} onCommit={() => void saveSetting("Themes.PillOpacity", String(pillOpacity))} />
-                <RangeField label="Text scale" value={textScale} min={70} max={160} step={1} display={`${textScale}%`} onChange={(value) => setTextScale(value)} onCommit={() => void saveSetting("Themes.TextScale", String(textScale))} />
+                <RangeField label="Text scale" value={textScale} min={70} max={200} step={1} display={`${textScale}%`} onChange={(value) => setTextScale(value)} onCommit={() => void saveSetting("Themes.TextScale", String(textScale))} />
               </div>
 
               <div className="section-heading"><div><h2>Material & animation</h2><p>Native Windows blur and spring animation controls.</p></div></div>
@@ -290,6 +308,24 @@ export default function App() {
                 <label className="field"><span>Animation style</span><select value={animationStyle} onChange={(event) => { setAnimationStyle(event.target.value); void saveSetting("Animations.AnimationStyle", event.target.value); }}><option value="default">Default</option><option value="smooth">Smooth</option><option value="bouncy">Bouncy</option><option value="snappy">Snappy</option></select></label>
                 <label className="field"><span>Animation speed</span><select value={animationSpeed} onChange={(event) => { setAnimationSpeed(event.target.value); void saveSetting("Animations.AnimationSpeed", event.target.value); }}><option value="very-slow">Very slow</option><option value="slow">Slow</option><option value="normal">Normal</option><option value="fast">Fast</option><option value="very-fast">Very fast</option><option value="ultra-fast">Ultra fast</option></select></label>
                 <label className="field"><span>Target refresh rate</span><select value={targetFps} onChange={(event) => { setTargetFps(event.target.value); void saveSetting("Animations.TargetFPS", event.target.value); }}><option value="auto">Automatic</option><option value="60">60 Hz</option><option value="90">90 Hz</option><option value="120">120 Hz</option><option value="144">144 Hz</option><option value="165">165 Hz</option><option value="240">240 Hz</option><option value="360">360 Hz</option><option value="500">500 Hz</option></select></label>
+              </div>
+
+              <div className="section-heading"><div><h2>Bloom effects</h2><p>Fine-tune the frosted surface, glow and depth.</p></div></div>
+              <div className="range-grid">
+                <RangeField label="Backdrop tint" value={backdropTint} min={0} max={100} step={1} display={`${backdropTint}%`} onChange={setBackdropTint} onCommit={() => void saveSetting("Themes.BackdropTint", String(backdropTint))} />
+                <RangeField label="Backdrop fill" value={backdropFill} min={0} max={100} step={1} display={`${backdropFill}%`} onChange={setBackdropFill} onCommit={() => void saveSetting("Themes.BackdropFillOpacity", String(backdropFill))} />
+                <RangeField label="Surface tint" value={tintIntensity} min={0} max={100} step={1} display={`${tintIntensity}%`} onChange={setTintIntensity} onCommit={() => void saveSetting("Themes.TintIntensity", String(tintIntensity))} />
+                <RangeField label="Accent bloom" value={accentBloom} min={0} max={200} step={5} display={`${accentBloom}%`} onChange={setAccentBloom} onCommit={() => void saveSetting("Themes.AccentBloom", String(accentBloom))} />
+              </div>
+              <div className="form-grid bloom-toggles">
+                <label className="field checkbox-field"><span>Material depth</span><button className={`toggle ${materialDepth ? "on" : ""}`} role="switch" aria-checked={materialDepth} onClick={() => { const next = !materialDepth; setMaterialDepth(next); void saveSetting("Themes.MaterialDepth", String(next)); }}><span /></button></label>
+                <label className="field checkbox-field"><span>Drop shadow</span><button className={`toggle ${dropShadow ? "on" : ""}`} role="switch" aria-checked={dropShadow} onClick={() => { const next = !dropShadow; setDropShadow(next); void saveSetting("Themes.DropShadow", String(next)); }}><span /></button></label>
+              </div>
+              <div className="section-heading"><div><h2>Behaviour</h2><p>Control how the island stays visible and expands.</p></div></div>
+              <div className="form-grid bloom-toggles">
+                <label className="field checkbox-field"><span>Keep island above windows</span><button className={`toggle ${alwaysOnTop ? "on" : ""}`} role="switch" aria-checked={alwaysOnTop} onClick={() => { const next = !alwaysOnTop; setAlwaysOnTop(next); void saveSetting("Behavior.AlwaysOnTop", String(next)); }}><span /></button></label>
+                <label className="field checkbox-field"><span>Expand on hover</span><button className={`toggle ${expandOnHover ? "on" : ""}`} role="switch" aria-checked={expandOnHover} onClick={() => { const next = !expandOnHover; setExpandOnHover(next); void saveSetting("Behavior.ExpandOnHover", String(next)); }}><span /></button></label>
+                <label className="field checkbox-field"><span>Hide in fullscreen apps</span><button className={`toggle ${autoHideFullscreen ? "on" : ""}`} role="switch" aria-checked={autoHideFullscreen} onClick={() => { const next = !autoHideFullscreen; setAutoHideFullscreen(next); void saveSetting("Behavior.AutoHideFullscreen", String(next)); }}><span /></button></label>
               </div>
 
               <div className="section-heading"><div><h2>Accent & clock</h2><p>Customise colour, font and time display.</p></div></div>
