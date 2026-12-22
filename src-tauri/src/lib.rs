@@ -60,18 +60,23 @@ fn start_native_helper(app: &AppHandle) -> NativeIslandProcess {
     #[cfg(target_os = "windows")]
     {
         match locate_native_helper(app) {
-            Some(path) => match Command::new(&path).spawn() {
-                Ok(child) => NativeIslandProcess {
-                    child: Mutex::new(Some(child)),
-                    error: Mutex::new(None),
-                },
-                Err(error) => NativeIslandProcess {
-                    child: Mutex::new(None),
-                    error: Mutex::new(Some(format!(
-                        "Could not start the native island helper at {}: {error}",
-                        path.display()
-                    ))),
-                },
+            Some(path) => {
+                use std::os::windows::process::CommandExt;
+                let mut command = Command::new(&path);
+                command.creation_flags(0x0800_0000);
+                match command.spawn() {
+                    Ok(child) => NativeIslandProcess {
+                        child: Mutex::new(Some(child)),
+                        error: Mutex::new(None),
+                    },
+                    Err(error) => NativeIslandProcess {
+                        child: Mutex::new(None),
+                        error: Mutex::new(Some(format!(
+                            "Could not start the native island helper at {}: {error}",
+                            path.display()
+                        ))),
+                    },
+                }
             },
             None => NativeIslandProcess {
                 child: Mutex::new(None),
