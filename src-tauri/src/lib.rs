@@ -10,7 +10,7 @@ use std::{
 };
 
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, RunEvent, WindowEvent,
 };
@@ -238,18 +238,21 @@ pub fn run() {
             let process = start_native_helper(app.handle());
             app.manage(process);
 
-            let open_item = MenuItem::with_id(app, "open", "Open Dynamic Dock", true, None::<&str>)?;
+            let title_item = MenuItem::with_id(app, "title", "DYNAMIC DOCK", false, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "settings", "Open settings", true, None::<&str>)?;
+            let separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Dynamic Dock", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&title_item, &open_item, &separator, &quit_item])?;
             let icon = app.default_window_icon().cloned()
                 .ok_or("Dynamic Dock tray icon is missing")?;
 
             TrayIconBuilder::new()
                 .icon(icon)
                 .menu(&menu)
+                .show_menu_on_left_click(false)
                 .tooltip("Dynamic Dock")
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => {
+                    "settings" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.unminimize();
