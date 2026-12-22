@@ -12190,7 +12190,7 @@ inline bool UsesFixedStage(const Settings&) {
     return true;
 }
 
-StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH) {
+StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH, bool volumeSide = false) {
     StageLayout s;
     const bool flushTop = settings.notchStyle || settings.borderMergedMode;
     pillW = std::max(pillW, 0.0f);
@@ -12211,35 +12211,43 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     s.width = static_cast<int>(std::ceil(kStageContentWidth * settings.sizeScale + kRenderPadX * 2.0f));
     s.height = static_cast<int>(std::ceil(kStageContentHeight * settings.sizeScale + kRenderPadY * 2.0f));
 
-    // Horizontal: the stage is anchored, and the pill sits inside it the same way
-    // the old window-per-pill code anchored it on screen.
-    switch (settings.position) {
-        case Position::TopLeft:
-        case Position::BottomLeft:
-            s.origin.x = work.left + 16 - static_cast<int>(kRenderPadX);
-            s.pillLeft = kRenderPadX;
-            break;
-        case Position::TopRight:
-        case Position::BottomRight:
-            s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
-            s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW;
-            break;
-        default:  // centered
-            s.origin.x = work.left + (workW - s.width) / 2;
-            s.pillLeft = (static_cast<float>(s.width) - pillW) * 0.5f;
-            break;
+    // Volume uses a compact side OSD, vertically centred at the right edge.
+    // The main island and all other activity pills retain their configured anchor.
+    if (volumeSide) {
+        s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
+        s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW;
+        s.origin.y = work.top + (work.bottom - work.top - s.height) / 2;
+        s.pillTop = (static_cast<float>(s.height) - pillH) * 0.5f;
+    } else {
+        // Horizontal: the stage is anchored, and the pill sits inside it the same way
+        // the old window-per-pill code anchored it on screen.
+        switch (settings.position) {
+            case Position::TopLeft:
+            case Position::BottomLeft:
+                s.origin.x = work.left + 16 - static_cast<int>(kRenderPadX);
+                s.pillLeft = kRenderPadX;
+                break;
+            case Position::TopRight:
+            case Position::BottomRight:
+                s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
+                s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW;
+                break;
+            default:  // centered
+                s.origin.x = work.left + (workW - s.width) / 2;
+                s.pillLeft = (static_cast<float>(s.width) - pillW) * 0.5f;
+                break;
+        }
+        // Vertical. Bottom positions keep the pill's bottom edge fixed, so it grows upward.
+        const int offsetY = ResolveOffsetY(pillH + kRenderPadY * 2.0f);
+        if (IsBottomPosition(settings.position)) {
+            s.origin.y = work.bottom - s.height - 40 + offsetY;
+            s.pillTop = static_cast<float>(s.height) - kRenderPadY - pillH;
+        } else {
+            s.origin.y = (flushTop ? work.top : work.top + 8) + offsetY;
+            s.pillTop = flushTop ? 0.0f : kRenderPadY;
+        }
     }
     s.origin.x += settings.offsetX;
-
-    // Vertical. Bottom positions keep the pill's bottom edge fixed, so it grows upward.
-    const int offsetY = ResolveOffsetY(pillH + kRenderPadY * 2.0f);
-    if (IsBottomPosition(settings.position)) {
-        s.origin.y = work.bottom - s.height - 40 + offsetY;
-        s.pillTop = static_cast<float>(s.height) - kRenderPadY - pillH;
-    } else {
-        s.origin.y = (flushTop ? work.top : work.top + 8) + offsetY;
-        s.pillTop = flushTop ? 0.0f : kRenderPadY;
-    }
     return s;
 }
 
@@ -22419,7 +22427,7 @@ class Renderer {
             height = std::min(height, kStageContentHeight * settings.sizeScale);
         }
 
-        const StageLayout stage = ComputeStageLayout(settings, width, height);
+        const StageLayout stage = ComputeStageLayout(settings, width, height, primary.kind == IslandKind::Volume);
         const int pixelWidth = stage.width;
         const int pixelHeight = stage.height;
 
@@ -36420,7 +36428,7 @@ DWORD WINAPI RenderThreadProc(void*) {
         // is a big fixed stage now, so its own rect says nothing about where the pill is.
         const bool flushTopNow = frameSettings->notchStyle || frameSettings->borderMergedMode;
         const StageLayout hoverStage =
-            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value);
+            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value, primary.kind == IslandKind::Volume);
         const float hoverTop = hoverStage.pillTop +
             (flushTopNow ? std::max(0.0f, nudgeSpring.value) : nudgeSpring.value);
         RECT pillRect = {
