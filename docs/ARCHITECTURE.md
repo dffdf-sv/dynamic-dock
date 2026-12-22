@@ -2,7 +2,7 @@
 
 ## Core rule
 
-Dynamic Dock is a normal standalone Windows desktop application. It must not run inside Windhawk or depend on Windhawk being installed. Do not inject into Explorer or other processes to obtain basic functionality.
+Dynamic Dock is a normal standalone Windows desktop application. The existing MIT Dynamic Island implementation is adapted into a separate native Win32 helper executable bundled with the Tauri app. Its Windhawk lifecycle and settings APIs are replaced with local equivalents. Do not run inside Windhawk or inject into Explorer or other processes.
 
 ## Proposed stack
 
@@ -10,7 +10,8 @@ Dynamic Dock is a normal standalone Windows desktop application. It must not run
 |---|---|---|
 | Desktop shell | Tauri 2 | Window lifecycle, packaging, updater and secure frontend bridge |
 | UI | React + TypeScript | Island, dock, dashboards and settings |
-| Native backend | Rust | State, module lifecycle, permissions, persistence and Windows integration |
+| App backend | Rust | Settings bridge, native-helper lifecycle and Windows Settings links |
+| Island helper | C++20 / Win32 / COM / WinRT | Media, notifications, clipboard, file tray, transfers, weather, Bluetooth, privacy and hardware modules |
 | Windows APIs | Win32 / COM / Windows Runtime | Media, audio, devices, shell, DWM and system metrics |
 | Configuration | Versioned JSON | User preferences, module states, themes and layouts |
 
@@ -67,3 +68,10 @@ Unavailable capabilities must be shown as unavailable, not simulated as successf
 ## Build and release
 
 Target Windows 10 and Windows 11, x64 first, with ARM64 support when native dependencies are validated. Provide signed installers where possible, versioned releases, crash diagnostics that users can inspect, and a clean uninstall path.
+
+
+## Adapted Dynamic Island helper
+
+The implementation in `src-tauri/native/dynamic_island.cpp` is adapted from the MIT-licensed Dynamic Island for Windows v1.5.1 source. The normal Windows process entry point starts the original native worker/render threads. `standalone_compat.hpp` implements the small Windhawk settings/storage/logging surface used by the source, backed by `%APPDATA%\\DynamicDock\\settings.json`, runtime overrides, and an app-local storage directory. A file watcher reloads settings without Windhawk.
+
+The Tauri app launches the helper from its packaged resources and signals its named stop event when the settings app exits. The helper is built with CMake and included by the Tauri bundle as a resource. See `THIRD_PARTY_NOTICES.md` for attribution and the full MIT licence.
