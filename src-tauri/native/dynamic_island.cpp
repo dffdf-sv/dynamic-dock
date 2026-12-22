@@ -11113,7 +11113,7 @@ void LoadSettings() {
     next.materialDepth = Wh_GetIntSetting(L"Themes.MaterialDepth") != 0;
     next.dropShadow = Wh_GetIntSetting(L"Themes.DropShadow") != 0;
     next.accentBloom = Clamp(Wh_GetIntSetting(L"Themes.AccentBloom") / 100.0f, 0.0f, 2.0f);
-    next.textScale = Clamp(Wh_GetIntSetting(L"Themes.TextScale") / 100.0f, 0.7f, 1.6f);
+    next.textScale = Clamp(Wh_GetIntSetting(L"Themes.TextScale") / 100.0f, 0.7f, 2.0f);
 
     // ── Clock / date presentation (#61) ──────────────────────────────────────
     next.showSeconds = Wh_GetIntSetting(L"Modules.ShowSeconds") != 0;
