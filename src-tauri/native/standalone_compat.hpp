@@ -14,6 +14,7 @@
 namespace DynamicDockStandalone {
 inline std::mutex g_mutex;
 inline std::map<std::wstring, std::wstring> g_values;
+inline std::map<std::wstring, std::wstring> g_runtimeValues;
 inline std::wstring g_configPath;
 inline std::wstring g_storagePath;
 inline std::mutex g_logMutex;
@@ -43,6 +44,9 @@ inline std::wstring AppDataRoot() {
 }
 inline std::wstring ConfigPath() {
     return AppDataRoot() + L"\\DynamicDock\\settings.json";
+}
+inline std::wstring RuntimePath() {
+    return AppDataRoot() + L"\\DynamicDock\\runtime-values.json";
 }
 inline std::wstring StoragePath() {
     wchar_t buffer[MAX_PATH]{};
@@ -105,6 +109,29 @@ inline void LoadDefaultsLocked() {
         g_values[Utf8ToWide(entry.first)] = JsonValueToString(entry.second);
     }
 }
+inline void LoadRuntimeFileLocked() {
+    std::ifstream file(std::filesystem::path(RuntimePath()), std::ios::binary);
+    if (!file) return;
+    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    SharedJson::Json root;
+    if (!SharedJson::ParseJson(bytes, &root) || root.type != SharedJson::Json::Type::Object) return;
+    for (const auto& entry : root.obj) g_runtimeValues[Utf8ToWide(entry.first)] = JsonValueToString(entry.second);
+}
+inline void SaveRuntimeLocked() {
+    std::filesystem::path path(RuntimePath());
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) return;
+    file << "{\\n";
+    bool first = true;
+    for (const auto& entry : g_runtimeValues) {
+        if (!first) file << ",\\n";
+        first = false;
+        file << "  \\"" << EscapeJson(WideToUtf8(entry.first)) << "\\": \\"" << EscapeJson(WideToUtf8(entry.second)) << "\\"";
+    }
+    file << "\\n}\\n";
+}
 inline void LoadUserFileLocked() {
     std::ifstream file(std::filesystem::path(g_configPath), std::ios::binary);
     if (!file) return;
@@ -125,6 +152,8 @@ inline void Initialize() {
     g_values.clear();
     LoadDefaultsLocked();
     LoadUserFileLocked();
+    g_runtimeValues.clear();
+    LoadRuntimeFileLocked();
     // Bloom-style Command Centre owns interactive volume/brightness controls.
     // Suppress the separate Dynamic Island slider flyout banners.
     g_values[L"Modules.Volume"] = L"false";
@@ -133,7 +162,6 @@ inline void Initialize() {
 }
 inline void Reload() {
     std::lock_guard lock(g_mutex);
-    auto old = g_values;
     g_values.clear();
     LoadDefaultsLocked();
     LoadUserFileLocked();
@@ -147,8 +175,13 @@ inline std::wstring GetValue(const std::wstring& key) {
 }
 inline void SetValue(const std::wstring& key, const std::wstring& value) {
     std::lock_guard lock(g_mutex);
-    g_values[key] = value;
-    SaveLocked();
+    g_runtimeValues[key] = value;
+    SaveRuntimeLocked();
+}
+inline std::wstring GetRuntimeValue(const std::wstring& key) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_runtimeValues.find(key);
+    return it == g_runtimeValues.end() ? L\"\" : it->second;
 }
 inline std::wstring GetConfigPathValue() {
     std::lock_guard lock(g_mutex);
