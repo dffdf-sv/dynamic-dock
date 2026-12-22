@@ -4,7 +4,6 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Effect } from "@tauri-apps/api/window";
 import {
   Activity,
-  Battery,
   Bluetooth,
   CalendarDays,
   Check,
@@ -17,7 +16,6 @@ import {
   Keyboard,
   LayoutGrid,
   Mic,
-  Moon,
   Music2,
   Palette,
   Search,
@@ -26,7 +24,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Wifi,
   X,
 } from "lucide-react";
 
@@ -536,7 +533,7 @@ export default function App() {
 
               <div className="section-heading"><div><h2>Size & typography</h2><p>Adjust the island independently from Windows display scaling.</p></div></div>
               <div className="range-grid">
-                <RangeField label="Island scale" value={Number(sizeScale)} min={0.7} max={2.0} step={0.05} display={`${Math.round(Number(sizeScale) * 100)}%`} onChange={(value) => setSizeScale(String(value))} onCommit={() => void saveSetting("Appearance.SizeScale", sizeScale)} />
+                <RangeField label="Island scale (100% = normal)" value={Number(sizeScale)} min={0.7} max={1.5} step={0.05} display={`${Math.round(Number(sizeScale) * 100)}%`} onChange={(value) => setSizeScale(String(value))} onCommit={() => void saveSetting("Appearance.SizeScale", sizeScale)} />
                 <RangeField label="Pill opacity" value={pillOpacity} min={35} max={100} step={1} display={`${pillOpacity}%`} onChange={(value) => setPillOpacity(value)} onCommit={() => void saveSetting("Themes.PillOpacity", String(pillOpacity))} />
                 <RangeField label="Text scale" value={textScale} min={70} max={200} step={1} display={`${textScale}%`} onChange={(value) => setTextScale(value)} onCommit={() => void saveSetting("Themes.TextScale", String(textScale))} />
               </div>
@@ -584,7 +581,7 @@ export default function App() {
               <div className="about-grid">
                 <InfoTile label="Version" value={runtime?.app_version ?? "0.1.0"} />
                 <InfoTile label="Platform" value={runtime?.platform ?? "Windows"} />
-                <InfoTile label="Windhawk" value="Not required" />
+                <InfoTile label="Release channel" value="GitHub Releases" />
                 <InfoTile label="Native integration" value={runtime?.native_helper_running ? "Running" : "Not running"} />
               </div>
               <div className="note-card"><ShieldCheck size={17} /><span>The media, clipboard, transfer, weather, Bluetooth, notification and hardware modules run in the standalone native helper. The helper uses a local settings file and does not inject into Windhawk or Explorer.</span></div>
