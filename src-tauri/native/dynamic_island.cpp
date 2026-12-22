@@ -21736,6 +21736,50 @@ void ShowMediaSourcePopup(HWND hwnd, POINT screenPoint) {
     ApplyMediaSourceMenuCommand(cmd, items);
 }
 
+struct ParentSettingsWindowSearch {
+    DWORD pid = 0;
+    HWND window = nullptr;
+};
+
+BOOL CALLBACK FindParentSettingsWindowProc(HWND hwnd, LPARAM lParam) {
+    auto* search = reinterpret_cast<ParentSettingsWindowSearch*>(lParam);
+    if (!search || search->window || GetWindow(hwnd, GW_OWNER)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != search->pid) return TRUE;
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (exStyle & WS_EX_TOOLWINDOW) return TRUE;
+    search->window = hwnd;
+    return FALSE;
+}
+
+void OpenDynamicDockSettings() {
+    const DWORD currentPid = GetCurrentProcessId();
+    DWORD parentPid = 0;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                if (entry.th32ProcessID == currentPid) {
+                    parentPid = entry.th32ParentProcessID;
+                    break;
+                }
+            } while (Process32NextW(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+    if (!parentPid) return;
+    ParentSettingsWindowSearch search{parentPid, nullptr};
+    EnumWindows(FindParentSettingsWindowProc, reinterpret_cast<LPARAM>(&search));
+    if (!search.window) return;
+    AllowSetForegroundWindow(parentPid);
+    ShowWindowAsync(search.window, SW_SHOW);
+    ShowWindowAsync(search.window, SW_RESTORE);
+    SetForegroundWindow(search.window);
+}
+
 void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     bool timerActive = false;
     bool timerRunning = false;
@@ -21746,6 +21790,8 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
     }
 
     HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"DYNAMIC DOCK");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (g_hotkeyRegistered ? 0 : MF_GRAYED), 40, g_manuallyHidden.load() ? Loc(L"Show Island") : Loc(L"Hide Island"));
     AppendMenuW(menu, MF_STRING, 1, Loc(L"Dismiss"));
     AppendMenuW(menu, MF_STRING | (CurrentSettings()->songRecognition ? 0 : (MF_GRAYED | MF_DISABLED)), 44,
@@ -21942,7 +21988,7 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(characters), L"Clock character");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 9, L"Open Windhawk settings");
+    AppendMenuW(menu, MF_STRING, 9, L"Open Dynamic Dock settings");
 
     SetForegroundWindow(hwnd);
     DwmBackdrop::EnsureBehind(hwnd);
@@ -22023,69 +22069,9 @@ void ShowContextMenu(HWND hwnd, POINT screenPoint) {
             Wh_SetIntValue(L"PillOpacityOverride", -1);
             LoadSettings();
             break;
-        case 9: {
-            // Launch the Windhawk UI, resolved relative to our own module rather
-            // than by launching our own executable.
-            //
-            // Running the current process directly only worked because under
-            // Windhawk 1.x that *is* windhawk.exe. Windhawk 2.0 runs tool mods in
-            // a separate windhawk-mod.exe, so re-launching the current process
-            // would have spawned another mod host instead of opening settings.
-            // Taking the directory and appending windhawk.exe is correct on both,
-            // since the two executables live side by side.
-            wchar_t windhawkPath[MAX_PATH] = {};
-            const DWORD pathLen =
-                GetModuleFileNameW(nullptr, windhawkPath, ARRAYSIZE(windhawkPath));
-            if (pathLen == 0 || pathLen >= ARRAYSIZE(windhawkPath)) {
-                Wh_Log(L"Could not resolve the Windhawk directory (GetModuleFileNameW: %lu).",
-                       pathLen);
-                break;
-            }
-
-            wchar_t* lastSlash = wcsrchr(windhawkPath, L'\\');
-            if (!lastSlash) {
-                Wh_Log(L"Unexpected module path with no directory separator.");
-                break;
-            }
-            *(lastSlash + 1) = L'\0';  // keep the trailing slash
-
-            if (wcscat_s(windhawkPath, ARRAYSIZE(windhawkPath), L"windhawk.exe") != 0) {
-                Wh_Log(L"Windhawk directory path is too long to append the executable name.");
-                break;
-            }
-            if (GetFileAttributesW(windhawkPath) == INVALID_FILE_ATTRIBUTES) {
-                // Hosted by a copy of explorer.exe: walk up from the engine DLL to the folder holding windhawk.exe.
-                windhawkPath[0] = L'\0';
-                wchar_t engine[MAX_PATH] = {};
-                HMODULE engineModule = GetModuleHandleW(L"windhawk.dll");
-                const DWORD engineLen = engineModule ? GetModuleFileNameW(engineModule, engine, ARRAYSIZE(engine)) : 0;
-                if (engineLen > 0 && engineLen < ARRAYSIZE(engine)) {
-                    std::wstring dir(engine, engineLen);
-                    for (int up = 0; up < 5 && windhawkPath[0] == L'\0'; ++up) {
-                        const size_t slash = dir.rfind(L'\\');
-                        if (slash == std::wstring::npos || slash < 3) break;
-                        dir.resize(slash);
-                        const std::wstring candidate = dir + L"\\windhawk.exe";
-                        if (candidate.size() < MAX_PATH && GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                            wcscpy_s(windhawkPath, candidate.c_str());
-                        }
-                    }
-                }
-                if (windhawkPath[0] == L'\0') {
-                    Wh_Log(L"Could not find windhawk.exe.");
-                    break;
-                }
-            }
-
-            HINSTANCE result = ShellExecuteW(nullptr, L"open",
-                                             windhawkPath,
-                                             nullptr,
-                                             nullptr, SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(result) <= 32) {
-                Wh_Log(L"Failed to open Windhawk settings (%s).", windhawkPath);
-            }
+        case 9:
+            OpenDynamicDockSettings();
             break;
-        }
         case kShapeMenuIdBase:
         case kShapeMenuIdBase + 1:
         case kShapeMenuIdBase + 2: {
