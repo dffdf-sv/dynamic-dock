@@ -64,7 +64,6 @@ button { color: inherit; font: inherit; }
   cursor: pointer;
   border: 0;
   background: transparent;
-  -webkit-app-region: drag;
 }
 .island-collapsed:hover { background: rgba(255,255,255,.025); }
 .brand-mark {
