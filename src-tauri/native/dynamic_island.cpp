@@ -25910,37 +25910,108 @@ class Renderer {
     }
 
     // Bluetooth tab: every connected device with the battery Windows reports, in the File Tray's row style.
-    void DrawQuickControlsDashboard(D2D1_RECT_F rect, float scale) {
+    void DrawQuickControlsDashboard(const SharedState& state, const Settings& settings,
+                                     D2D1_RECT_F rect, float scale) {
+        RefreshQuickControlRadioStates();
+
         const float left = rect.left + 18.0f * scale;
-        const float top = rect.top + 42.0f * scale;
-        const float gapX = 10.0f * scale;
-        const float gapY = 7.0f * scale;
-        const float tileW = (rect.right - rect.left - 36.0f * scale - gapX) * 0.5f;
-        const float tileH = 35.0f * scale;
-        const wchar_t* labels[] = {L"Wi-Fi", L"Bluetooth", L"Sound", L"Display", L"Focus", L"Power"};
-        const wchar_t* details[] = {L"Network settings", L"Device settings", L"Audio settings", L"Brightness settings", L"Notifications", L"Power settings"};
+        const float top = rect.top + 39.0f * scale;
+        const float gapX = 7.0f * scale;
+        const float gapY = 6.0f * scale;
+        const float tileW = (rect.right - rect.left - 36.0f * scale - gapX * 2.0f) / 3.0f;
+        const float tileH = 32.0f * scale;
+
+        const int wifiState = g_wifiRadioState.load(std::memory_order_relaxed);
+        const int bluetoothState = g_bluetoothRadioState.load(std::memory_order_relaxed);
+        const wchar_t* labels[] = {L"Wi-Fi", L"Bluetooth", L"Dock mode", L"Notch mode", L"Expand on hover", L"Clock seconds"};
+        const wchar_t* details[] = {
+            wifiState < 0 ? L"Tap to switch" : (wifiState ? L"On" : L"Off"),
+            bluetoothState < 0 ? L"Tap to switch" : (bluetoothState ? L"On" : L"Off"),
+            settings.w11Style ? L"Enabled" : L"Disabled",
+            settings.notchStyle ? L"Enabled" : L"Disabled",
+            settings.expandOnHover ? L"Enabled" : L"Click to expand",
+            settings.showSeconds ? L"Enabled" : L"Disabled"
+        };
+        const bool active[] = {
+            wifiState == 1, bluetoothState == 1, settings.w11Style,
+            settings.notchStyle, settings.expandOnHover, settings.showSeconds
+        };
+
         ComPtr<ID2D1SolidColorBrush> tileBrush;
+        ComPtr<ID2D1SolidColorBrush> activeTileBrush;
+        ComPtr<ID2D1SolidColorBrush> trackBrush;
+        ComPtr<ID2D1SolidColorBrush> fillBrush;
         if (FAILED(target_->CreateSolidColorBrush(material_.raisedStrong, &tileBrush)) || !tileBrush) return;
-        D2D1_RECT_F heading = D2D1::RectF(rect.left + 20.0f * scale, rect.top + 13.0f * scale,
-                                           rect.right - 20.0f * scale, rect.top + 38.0f * scale);
-        target_->DrawTextW(L"Quick controls", 14, textFormat_.Get(), heading,
-                           textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        target_->CreateSolidColorBrush(WithAlpha(material_.accent, 0.20f), &activeTileBrush);
+        target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f), &trackBrush);
+        target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), &fillBrush);
+
+        D2D1_RECT_F heading = D2D1::RectF(rect.left + 18.0f * scale, rect.top + 12.0f * scale,
+                                           rect.right - 18.0f * scale, rect.top + 34.0f * scale);
+        if (boldTextFormat_) {
+            boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            target_->DrawTextW(L"Quick Controls", 13, boldTextFormat_.Get(), heading,
+                               textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+
         for (int i = 0; i < 6; ++i) {
-            const int row = i / 2;
-            const int col = i % 2;
+            const int row = i / 3;
+            const int col = i % 3;
             const float x = left + col * (tileW + gapX);
             const float y = top + row * (tileH + gapY);
-            D2D1_RECT_F tile = D2D1::RectF(x, y, x + tileW, y + tileH);
-            target_->FillRoundedRectangle(D2D1::RoundedRect(tile, 9.0f * scale, 9.0f * scale), tileBrush.Get());
-            D2D1_RECT_F nameRect = D2D1::RectF(tile.left + 10.0f * scale, tile.top + 2.0f * scale,
-                                                tile.right - 8.0f * scale, tile.top + 19.0f * scale);
-            D2D1_RECT_F detailRect = D2D1::RectF(tile.left + 10.0f * scale, tile.top + 17.0f * scale,
-                                                  tile.right - 8.0f * scale, tile.bottom - 1.0f * scale);
+            const D2D1_RECT_F tile = D2D1::RectF(x, y, x + tileW, y + tileH);
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(tile, 8.0f * scale, 8.0f * scale),
+                active[i] && activeTileBrush ? activeTileBrush.Get() : tileBrush.Get());
+
+            D2D1_RECT_F nameRect = D2D1::RectF(tile.left + 8.0f * scale, tile.top + 3.0f * scale,
+                                                tile.right - 7.0f * scale, tile.top + 17.0f * scale);
+            D2D1_RECT_F detailRect = D2D1::RectF(tile.left + 8.0f * scale, tile.top + 17.0f * scale,
+                                                  tile.right - 7.0f * scale, tile.bottom - 1.0f * scale);
             target_->DrawTextW(labels[i], static_cast<UINT32>(wcslen(labels[i])), smallTextFormat_.Get(),
                                nameRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             target_->DrawTextW(details[i], static_cast<UINT32>(wcslen(details[i])), smallTextFormat_.Get(),
                                detailRect, mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
+
+        auto drawSlider = [&](float y, const wchar_t* label, int percent, bool available) {
+            const float trackLeft = rect.left + 105.0f * scale;
+            const float trackRight = rect.right - 54.0f * scale;
+            const float cy = y + 8.0f * scale;
+            D2D1_RECT_F labelRect = D2D1::RectF(rect.left + 20.0f * scale, y,
+                                                 rect.left + 96.0f * scale, y + 17.0f * scale);
+            target_->DrawTextW(label, static_cast<UINT32>(wcslen(label)), smallTextFormat_.Get(),
+                               labelRect, mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const D2D1_RECT_F track = D2D1::RectF(trackLeft, cy - 2.7f * scale,
+                                                   trackRight, cy + 2.7f * scale);
+            if (trackBrush) target_->FillRoundedRectangle(
+                D2D1::RoundedRect(track, 3.0f * scale, 3.0f * scale), trackBrush.Get());
+            if (available && fillBrush) {
+                const float fillRight = trackLeft + (trackRight - trackLeft) *
+                    Clamp(percent / 100.0f, 0.0f, 1.0f);
+                if (fillRight > trackLeft + 0.5f) {
+                    const D2D1_RECT_F fill = D2D1::RectF(trackLeft, track.top, fillRight, track.bottom);
+                    target_->FillRoundedRectangle(
+                        D2D1::RoundedRect(fill, 3.0f * scale, 3.0f * scale), fillBrush.Get());
+                }
+            }
+            wchar_t value[16] = {};
+            if (available) swprintf_s(value, L"%d%%", percent);
+            else wcscpy_s(value, ARRAYSIZE(value), L"--");
+            D2D1_RECT_F valueRect = D2D1::RectF(trackRight + 6.0f * scale, y,
+                                                 rect.right - 12.0f * scale, y + 17.0f * scale);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
+                               valueRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        };
+
+        drawSlider(rect.top + 119.0f * scale, L"Volume", state.volume.percent, true);
+        drawSlider(rect.top + 149.0f * scale, L"Brightness", state.brightness.percent,
+                   state.brightness.percent >= 0);
+        textBrush_->SetOpacity(0.96f);
+        mutedBrush_->SetOpacity(0.75f);
     }
 
     void DrawBluetoothDashboard(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, float scale) {
@@ -27514,7 +27585,7 @@ class Renderer {
                 else if (activeTabId == 6) DrawBluetoothDashboard(state, fullRect, settings, scale);
                 else if (activeTabId == 7) DrawAirQualityDashboard(state, fullRect, settings, now, scale);
                 else if (activeTabId == 8) DrawTransfersDashboard(state, fullRect, settings, now, scale);
-                else if (activeTabId == 10) DrawQuickControlsDashboard(fullRect, scale);
+                else if (activeTabId == 10) DrawQuickControlsDashboard(state, settings, fullRect, scale);
             });
 
             DrawTabPagination(fullRect, maxTabs);
@@ -28152,7 +28223,7 @@ class Renderer {
             } else if (activeTabId == 8) {
                 DrawTransfersDashboard(state, rect, settings, now, 1.0f);
             } else if (activeTabId == 10) {
-                DrawQuickControlsDashboard(rect, 1.0f);
+                DrawQuickControlsDashboard(state, settings, rect, 1.0f);
             } else if (activeTabId == 5) {
                 // Laid out at the final expanded size and pinned to the top, so growing
                 // the island only reveals the lyrics instead of sliding them around.
