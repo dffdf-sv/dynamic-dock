@@ -146,68 +146,6 @@ fn stop_native_helper(state: &NativeIslandProcess) {
 }
 
 #[tauri::command]
-fn open_windows_settings(page: String) -> Result<(), String> {
-    let uri = match page.as_str() {
-        "wifi" => "ms-settings:network-wifi",
-        "bluetooth" => "ms-settings:bluetooth",
-        "sound" => "ms-settings:sound",
-        "display" => "ms-settings:display",
-        "notifications" => "ms-settings:notifications",
-        "battery" => "ms-settings:powersleep",
-        "network" => "ms-settings:network-status",
-        _ => return Err("Unsupported Windows Settings page.".to_string()),
-    };
-
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd.exe")
-            .args(["/C", "start", "", uri])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("Could not open Windows Settings: {error}"))
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = uri;
-        Err("Windows Settings shortcuts are available only on Windows.".to_string())
-    }
-}
-
-#[tauri::command]
-fn open_windhawk_settings() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let mut candidates = Vec::new();
-        if let Some(root) = env::var_os("ProgramFiles") {
-            candidates.push(PathBuf::from(root).join("Windhawk").join("windhawk.exe"));
-        }
-        if let Some(root) = env::var_os("ProgramFiles(x86)") {
-            candidates.push(PathBuf::from(root).join("Windhawk").join("windhawk.exe"));
-        }
-        if let Some(root) = env::var_os("LOCALAPPDATA") {
-            let root = PathBuf::from(root);
-            candidates.push(root.join("Programs").join("Windhawk").join("windhawk.exe"));
-            candidates.push(root.join("Windhawk").join("windhawk.exe"));
-        }
-        if let Some(path) = candidates.into_iter().find(|path| path.is_file()) {
-            return Command::new(path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("Could not open Windhawk: {error}"));
-        }
-        Command::new("windhawk.exe")
-            .spawn()
-            .map(|_| ())
-            .map_err(|_| "Windhawk was not found. Install it or open its settings from the Start menu.".to_string())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Windhawk is available only on Windows.".to_string())
-    }
-}
-
-#[tauri::command]
 fn get_native_settings() -> Result<BTreeMap<String, String>, String> {
     let path = settings_path()?;
     if !path.exists() {
@@ -292,8 +230,6 @@ struct RuntimeInfo {
 pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            open_windows_settings,
-            open_windhawk_settings,
             get_native_settings,
             save_native_setting,
             get_runtime_info
