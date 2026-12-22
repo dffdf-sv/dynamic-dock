@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow, Effect } from "@tauri-apps/api/window";
 import {
   Activity,
   Battery,
@@ -26,7 +27,10 @@ import {
   Sparkles,
   Sun,
   Wifi,
+  X,
 } from "lucide-react";
+
+const settingsWindow = getCurrentWindow();
 
 type Page = "controls" | "modules" | "appearance" | "shortcuts" | "windhawk" | "about";
 type Theme = "obsidian" | "graphite" | "slate" | "nord" | "evergreen" | "espresso" | "plum" | "porcelain";
@@ -80,10 +84,10 @@ const quickSettings = [
 ] as const;
 
 const pageItems: { id: Page; label: string; icon: typeof SlidersHorizontal }[] = [
-  { id: "controls", label: "Quick Controls", icon: SlidersHorizontal },
-  { id: "modules", label: "Modules", icon: LayoutGrid },
+  { id: "controls", label: "General", icon: SlidersHorizontal },
+  { id: "modules", label: "Island", icon: LayoutGrid },
   { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
   { id: "windhawk", label: "Windhawk", icon: Settings },
   { id: "about", label: "About", icon: CircleHelp },
 ];
@@ -195,6 +199,13 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
+  useEffect(() => {
+    void settingsWindow.setEffects({
+      effects: ["mica" as Effect],
+      state: "active" as any,
+    }).catch(() => {});
+  }, []);
+
   const saveSetting = async (key: string, value: string) => {
     setSavingKey(key);
     setError("");
@@ -229,6 +240,13 @@ export default function App() {
 
   return (
     <main className="settings-app">
+      <header className="window-titlebar" data-tauri-drag-region>
+        <span className="window-title-copy" data-tauri-drag-region>DYNAMIC DOCK SETTINGS</span>
+        <button className="window-close" onClick={() => { void settingsWindow.close(); }} aria-label="Close settings" title="Close settings">
+          <X size={14} strokeWidth={1.8} />
+        </button>
+      </header>
+      <div className="settings-body">
       <aside className="sidebar">
         <div className="app-brand">
           <span className="brand-icon"><Sparkles size={21} /></span>
@@ -240,7 +258,7 @@ export default function App() {
             const Icon = item.icon;
             return (
               <button key={item.id} className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => setPage(item.id)}>
-                <Icon size={17} /><span>{item.label}</span>{page === item.id && <ChevronRight size={15} />}
+                <Icon size={17} /><span>{item.label}</span>
               </button>
             );
           })}
@@ -256,11 +274,6 @@ export default function App() {
       </aside>
 
       <section className="main-panel">
-        <header className="topbar">
-          <div className="breadcrumb">Dynamic Dock <span>/</span> {pageItems.find((item) => item.id === page)?.label}</div>
-          <div className="topbar-right"><span className="windows-pill"><Monitor size={13} /> Windows</span><span className="status-orb online" /></div>
-        </header>
-
         <div className="page-content">
           {page === "controls" && (
             <>
@@ -450,6 +463,7 @@ export default function App() {
           {error && <div className="error-banner" role="alert">{error}</div>}
         </div>
       </section>
+      </div>
     </main>
   );
 }
