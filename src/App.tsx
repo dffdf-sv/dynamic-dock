@@ -378,7 +378,7 @@ export default function App() {
     <main className="settings-app">
       <header className="window-titlebar" data-tauri-drag-region>
         <span className="window-title-copy" data-tauri-drag-region>DYNAMIC DOCK SETTINGS</span>
-        <button className="window-close" onClick={() => { void settingsWindow.close(); }} aria-label="Close settings" title="Close settings">
+        <button className="window-close" onClick={() => { void settingsWindow.hide(); }} aria-label="Close settings" title="Close settings">
           <X size={14} strokeWidth={1.8} />
         </button>
       </header>
