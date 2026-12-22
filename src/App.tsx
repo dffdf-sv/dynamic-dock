@@ -18,7 +18,6 @@ import {
   Music2,
   Palette,
   Search,
-  Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
