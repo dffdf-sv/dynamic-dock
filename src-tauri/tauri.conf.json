@@ -13,21 +13,19 @@
     "windows": [
       {
         "label": "main",
-        "title": "Dynamic Dock",
-        "width": 520,
-        "height": 104,
-        "minWidth": 360,
-        "minHeight": 88,
-        "maxWidth": 760,
-        "maxHeight": 620,
-        "center": false,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
+        "title": "Dynamic Dock Settings",
+        "width": 1040,
+        "height": 760,
+        "minWidth": 820,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
         "visible": true,
-        "shadow": false
+        "shadow": true
       }
     ],
     "security": {
@@ -36,9 +34,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "category": "Utility",
     "shortDescription": "Native Windows desktop island and dock",
-    "longDescription": "An expandable desktop island, dock and quick control centre."
+    "longDescription": "An expandable native Windows Dynamic Island, dock and quick control centre.",
+    "resources": [
+      "native/dynamic-island-native.exe"
+    ]
   }
 }
