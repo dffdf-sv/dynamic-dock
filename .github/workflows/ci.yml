@@ -8,20 +8,21 @@ on:
 
 jobs:
   frontend:
-    name: Frontend build
+    name: Frontend validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - name: Install dependencies
         run: npm install
       - name: Build frontend
         run: npm run build
 
-  windows-native:
-    name: Windows native compile
+  windows-build:
+    name: Native Windows build and installers
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,9 +30,25 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      - name: Verify native build tools
+        shell: pwsh
+        run: |
+          cmake --version
+          cl
+      - name: Configure native island helper
+        run: cmake -S src-tauri/native -B src-tauri/native/build -A x64
+      - name: Build native island helper
+        run: cmake --build src-tauri/native/build --config Release --parallel
       - name: Install frontend dependencies
         run: npm install
-      - name: Build frontend assets
-        run: npm run build
-      - name: Check native Tauri backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+      - name: Build Windows installers
+        run: npm run tauri -- build
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: dynamic-dock-windows-x64
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14
