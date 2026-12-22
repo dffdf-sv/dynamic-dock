@@ -32,7 +32,7 @@ import {
 
 const settingsWindow = getCurrentWebviewWindow();
 
-type Page = "controls" | "modules" | "appearance" | "shortcuts" | "windhawk" | "about";
+type Page = "controls" | "modules" | "appearance" | "shortcuts" | "advanced" | "about";
 type Theme = "obsidian" | "graphite" | "slate" | "nord" | "evergreen" | "espresso" | "plum" | "porcelain";
 type RuntimeInfo = {
   app_version: string;
@@ -57,7 +57,7 @@ const themeOptions: { id: Theme; label: string; color: string; description: stri
 const modules = [
   { key: "Modules.Media", label: "Media player", description: "Album art, playback, seeking and multiple media sources", icon: Music2, defaultOn: true },
   { key: "Modules.Volume", label: "Volume indicator", description: "Show the volume alert at the right edge of the screen when audio changes", icon: Headphones, defaultOn: true },
-  { key: "Modules.Brightness", label: "Brightness indicator", description: "Show brightness changes on supported built-in laptop displays", icon: Sun, defaultOn: false },
+  { key: "Modules.Brightness", label: "Brightness indicator", description: "Show brightness changes using the side-screen level popup", icon: Sun, defaultOn: true },
   { key: "Modules.Lyrics", label: "Live lyrics", description: "Synchronized lyrics, karaoke and collapsed pill lyrics", icon: Headphones, defaultOn: true },
   { key: "Modules.NotificationBanners", label: "Windows notifications", description: "Show Windows alerts on the island (requires Windows permission)", icon: ShieldCheck, defaultOn: true },
   { key: "Modules.Transfers", label: "Transfers", description: "Supported downloads, uploads and file-copy progress", icon: Download, defaultOn: true },
@@ -74,6 +74,156 @@ const modules = [
   { key: "Modules.SongRecognition", label: "Song recognition", description: "Identify music only when you trigger it", icon: Music2, defaultOn: true },
 ];
 
+
+type AdvancedOption = { value: string; label: string };
+type AdvancedSettingSpec = {
+  key: string;
+  label: string;
+  description?: string;
+  kind: "toggle" | "select" | "range" | "color" | "text" | "number";
+  defaultValue?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: AdvancedOption[];
+};
+
+const option = (values: string[], labels?: string[]): AdvancedOption[] =>
+  values.map((value, index) => ({ value, label: labels?.[index] ?? value }));
+
+const advancedGroups: { title: string; description: string; settings: AdvancedSettingSpec[] }[] = [
+  {
+    title: "Placement & layout",
+    description: "Fine tune the island's screen placement and compact presentation.",
+    settings: [
+      { key: "Appearance.TargetMonitor", label: "Target monitor", kind: "select", options: option(["primary", "cursor"], ["Primary monitor", "Monitor under cursor"]) },
+      { key: "Appearance.OffsetX", label: "Horizontal offset", kind: "number", min: -1000, max: 1000 },
+      { key: "Appearance.OffsetY", label: "Vertical offset", kind: "number", min: -500, max: 500 },
+      { key: "Appearance.SeparateExpandedOffsetY", label: "Separate expanded offset", kind: "toggle" },
+      { key: "Appearance.OffsetYExpanded", label: "Expanded vertical offset", kind: "number", min: -500, max: 500 },
+      { key: "Appearance.BorderMergedMode", label: "Merge border with screen edge", kind: "toggle" },
+      { key: "Appearance.StripMode", label: "Compact strip mode", kind: "toggle" },
+      { key: "Appearance.StripSensitivity", label: "Strip sensitivity", kind: "select", options: option(["low", "medium", "high"]) },
+      { key: "Appearance.AutoDpiScale", label: "Automatic DPI scaling", kind: "toggle", defaultValue: "true" },
+      { key: "Appearance.ProgressStyle", label: "Progress indicator style", kind: "select", options: option(["slim", "wavy", "solid", "segmented"]) },
+      { key: "Appearance.SpectrumStyle", label: "Audio visualiser style", kind: "select", options: option(["bars", "orb", "wave", "plasma"]) },
+    ],
+  },
+  {
+    title: "Behaviour & animation",
+    description: "Control idle visibility, hover behaviour and motion details.",
+    settings: [
+      { key: "Behavior.AutoHideIdleSeconds", label: "Auto-hide after idle (seconds)", kind: "number", min: -1, max: 3600, description: "-1 disables the idle island; 0 keeps it visible." },
+      { key: "Behavior.UnhideOnHover", label: "Reveal when hovered", kind: "toggle", defaultValue: "true" },
+      { key: "Animations.ExpandedMediaTransitions", label: "Animate expanded media transitions", kind: "toggle" },
+      { key: "Animations.PillCoverSpin", label: "Rotate album artwork during transitions", kind: "toggle" },
+    ],
+  },
+  {
+    title: "Theme details",
+    description: "Extra colours and visual switches beyond the main appearance controls.",
+    settings: [
+      { key: "Themes.AccentColorMode", label: "Accent colour source", kind: "select", options: option(["auto", "custom", "album"], ["Automatic", "Custom colour", "Album artwork"]) },
+      { key: "Themes.CalendarAccent", label: "Calendar accent", kind: "select", options: option(["red", "orange", "yellow", "green", "blue", "purple"]) },
+      { key: "Themes.ClockAccentGlow", label: "Clock accent glow", kind: "toggle", defaultValue: "true" },
+      { key: "Themes.ContourBorderMode", label: "Contour border", kind: "select", options: option(["borderless", "default", "custom"]) },
+      { key: "Themes.ContourBorderHex", label: "Contour border colour", kind: "color", defaultValue: "#1E1E22" },
+      { key: "Themes.PillBgColor", label: "Pill background colour", kind: "color", defaultValue: "#08080A" },
+      { key: "Themes.TextPrimaryColor", label: "Primary text colour", kind: "color", defaultValue: "#FFFFFF" },
+      { key: "Themes.TextSecondaryColor", label: "Secondary text colour", kind: "color", defaultValue: "#9B9BA5" },
+    ],
+  },
+  {
+    title: "Privacy indicators",
+    description: "Choose which Windows activity indicators are shown.",
+    settings: [
+      { key: "Indicators.PrivacyDotsMic", label: "Microphone activity dot", kind: "toggle", defaultValue: "true" },
+      { key: "Indicators.PrivacyDotsCam", label: "Camera activity dot", kind: "toggle", defaultValue: "true" },
+      { key: "Indicators.PrivacyDotsMicHex", label: "Microphone dot colour", kind: "color", defaultValue: "#FF9500" },
+      { key: "Indicators.PrivacyDotsCamHex", label: "Camera dot colour", kind: "color", defaultValue: "#34C759" },
+      { key: "Indicators.MicMutedDotMode", label: "Muted microphone indicator", kind: "select", options: option(["in_use", "always", "never"], ["When in use", "Always", "Never"]) },
+    ],
+  },
+  {
+    title: "Media & system modules",
+    description: "Configure the behaviours of the modules available in the island.",
+    settings: [
+      { key: "Modules.MediaAutoExpand", label: "Expand automatically for media", kind: "toggle" },
+      { key: "Modules.MediaPillClock", label: "Show clock beside media", kind: "toggle" },
+      { key: "Modules.CapsLock", label: "Caps Lock and Num Lock alerts", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.Battery", label: "Battery alerts", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.BluetoothIndicator", label: "Bluetooth connect/disconnect alerts", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.BluetoothLowBattery", label: "Bluetooth low-battery alerts", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.BluetoothShowBattery", label: "Show Bluetooth device battery", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.DoNotDisturbIndicator", label: "Do Not Disturb indicator", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.NotificationRespectDnD", label: "Respect Windows Do Not Disturb", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.Clipboard", label: "Clipboard event alerts", kind: "toggle", defaultValue: "true" },
+    ],
+  },
+  {
+    title: "Weather & air quality",
+    description: "Configure the location and presentation of weather information.",
+    settings: [
+      { key: "Modules.WeatherInPill", label: "Show weather in collapsed island", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.WeatherCity", label: "Weather city", kind: "text" },
+      { key: "Modules.WeatherFahrenheit", label: "Use Fahrenheit", kind: "toggle" },
+      { key: "Modules.WeatherAnimation", label: "Weather animation", kind: "select", options: option(["everywhere", "dashboard", "none"], ["Everywhere", "Dashboard only", "Off"]) },
+      { key: "Modules.AirQualityScale", label: "Air quality scale", kind: "select", options: option(["india", "us", "uk", "eu"], ["India", "US", "UK", "EU"]) },
+      { key: "Modules.AirQualityInPill", label: "Show AQI in collapsed island", kind: "toggle" },
+    ],
+  },
+  {
+    title: "Transfers",
+    description: "Adjust supported transfer progress and completion notifications.",
+    settings: [
+      { key: "Modules.TransfersInPill", label: "Show transfer progress in collapsed island", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.TransferThreshold", label: "Minimum transfer size", kind: "select", options: option(["100kb", "500kb", "1mb", "5mb", "10mb"], ["100 KB", "500 KB", "1 MB", "5 MB", "10 MB"]) },
+      { key: "Modules.TransferCoversOnline", label: "Include online transfer sources", kind: "toggle" },
+      { key: "Modules.TransferFinishPopup", label: "Completion popup", kind: "select", options: option(["always", "expanded", "never"], ["Always", "When expanded", "Never"]) },
+      { key: "Modules.TransferUnits", label: "Transfer speed units", kind: "select", options: option(["bytes", "bits"], ["Bytes per second", "Bits per second"]) },
+      { key: "Modules.TransferSound", label: "Play completion sound", kind: "toggle" },
+      { key: "Modules.TransferHistory", label: "Keep transfer history", kind: "toggle" },
+      { key: "Modules.TransferMutedApps", label: "Muted transfer apps", kind: "text", description: "Comma-separated executable names." },
+    ],
+  },
+  {
+    title: "Lyrics & recognition",
+    description: "Personalise optional lyric and song identification features.",
+    settings: [
+      { key: "Modules.LyricsVisualizer", label: "Lyrics visualiser", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.KaraokeLyrics", label: "Karaoke highlighting", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.KaraokeLetterGlow", label: "Karaoke letter glow", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.LyricsOffsetMs", label: "Lyrics timing offset (ms)", kind: "number", min: -10000, max: 10000 },
+      { key: "Modules.LyricsOffsetBluetoothMs", label: "Bluetooth lyrics offset (ms)", kind: "number", min: -10000, max: 10000 },
+      { key: "Modules.LyricsNeighborLinesVisible", label: "Show neighbouring lyric lines", kind: "toggle" },
+      { key: "Modules.LyricsCache", label: "Cache lyrics locally", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.LyricsCacheMaxMB", label: "Lyrics cache limit (MB)", kind: "number", min: 1, max: 512 },
+      { key: "Modules.SongRecognitionSource", label: "Song recognition source", kind: "select", options: option(["system", "microphone"], ["System audio", "Microphone"]) },
+      { key: "Modules.SongRecognitionSeconds", label: "Recognition capture length (seconds)", kind: "number", min: 3, max: 20 },
+      { key: "Modules.SongIdClickAction", label: "Open identified songs with", kind: "select", options: option(["shazam", "spotify", "youtube"], ["Shazam", "Spotify", "YouTube"]) },
+    ],
+  },
+  {
+    title: "Clock, calendar & utilities",
+    description: "Set regional formatting and widget defaults.",
+    settings: [
+      { key: "Modules.ClockDesign", label: "Enhanced clock design", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.DateFormat", label: "Custom date format", kind: "text" },
+      { key: "Modules.DateFirst", label: "Show date before time", kind: "toggle" },
+      { key: "Modules.FirstDayOfWeek", label: "First day of week", kind: "select", options: option(["auto", "sunday", "monday", "saturday"]) },
+      { key: "Modules.Language", label: "Interface language", kind: "select", options: option(["auto", "en", "es", "fr", "de", "pt", "ja", "zh"], ["Follow Windows", "English", "Spanish", "French", "German", "Portuguese", "Japanese", "Chinese"]) },
+      { key: "Modules.PomodoroCycles", label: "Pomodoro cycles before long break", kind: "number", min: 1, max: 12 },
+      { key: "Modules.PomodoroWorkMinutes", label: "Focus duration (minutes)", kind: "number", min: 1, max: 180 },
+      { key: "Modules.PomodoroBreakMinutes", label: "Short break (minutes)", kind: "number", min: 1, max: 60 },
+      { key: "Modules.PomodoroLongBreakMinutes", label: "Long break (minutes)", kind: "number", min: 1, max: 120 },
+      { key: "Modules.FileTrayMaxItems", label: "File Tray item limit", kind: "number", min: 1, max: 100 },
+      { key: "Modules.FileTrayNavigation", label: "File Tray navigation", kind: "select", options: option(["pager", "scroll", "both"]) },
+      { key: "Modules.FileTrayPersist", label: "Keep File Tray after restart", kind: "toggle", defaultValue: "true" },
+      { key: "Modules.MediaExpandBlocklist", label: "Media auto-expand exclusions", kind: "text", description: "Comma-separated app or executable names." },
+    ],
+  },
+];
+
 const quickSettings = [
   { id: "wifi", label: "Wi-Fi", detail: "Networks and connection", icon: Wifi },
   { id: "bluetooth", label: "Bluetooth", detail: "Devices and pairing", icon: Bluetooth },
@@ -88,7 +238,7 @@ const pageItems: { id: Page; label: string; icon: typeof SlidersHorizontal }[] =
   { id: "modules", label: "Island", icon: LayoutGrid },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-  { id: "windhawk", label: "Windhawk", icon: Settings },
+  { id: "advanced", label: "Advanced", icon: Settings },
   { id: "about", label: "About", icon: CircleHelp },
 ];
 
@@ -367,22 +517,29 @@ export default function App() {
             </>
           )}
 
-          {page === "windhawk" && (
+          {page === "advanced" && (
             <>
-              <PageHeading eyebrow="OPTIONAL INTEGRATION" title="Windhawk settings" subtitle="Open the Windhawk desktop app to manage its installed mods and global options." />
-              <div className="about-hero"><span className="about-logo"><Settings size={28} /></span><div><h2>Windhawk</h2><p>Dynamic Dock runs independently; Windhawk is optional and is not required for the island.</p></div></div>
-              <div className="about-grid">
-                <InfoTile label="Dynamic Dock mode" value="Standalone native helper" />
-                <InfoTile label="Windhawk required" value="No" />
-              </div>
-              <div className="windhawk-actions">
-                <button className="primary-button" onClick={() => { setError(""); void invoke("open_windhawk_settings").catch((cause) => setError(String(cause))); }}><Settings size={16} /> Open Windhawk app / settings</button>
-              </div>
-              <div className="note-card"><ShieldCheck size={17} /><span>This opens the installed Windhawk manager. Dynamic Dock's own island preferences remain in the Appearance, Modules and Keyboard shortcuts sections here.</span></div>
+              <PageHeading eyebrow="ADVANCED CONFIGURATION" title="Advanced settings" subtitle="Fine-grained controls inspired by the full feature set. Changes are saved to Dynamic Dock and applied by its native helper." />
+              {advancedGroups.map((group) => (
+                <section className="advanced-group" key={group.title}>
+                  <div className="section-heading first"><div><h2>{group.title}</h2><p>{group.description}</p></div></div>
+                  <div className="advanced-grid">
+                    {group.settings.map((spec) => (
+                      <AdvancedSetting
+                        key={spec.key}
+                        spec={spec}
+                        value={settings[spec.key] ?? spec.defaultValue ?? ""}
+                        onSave={(value) => void saveSetting(spec.key, value)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ))}
+              <div className="note-card"><ShieldCheck size={17} /><span>These are Dynamic Dock's own settings. Windhawk is not required and is not launched by this page. Some options depend on the available Windows device or the relevant module being enabled.</span></div>
             </>
           )}
 
-          {page === "appearance" && (
+                    {page === "appearance" && (
             <>
               <PageHeading eyebrow="PERSONALISATION" title="Appearance" subtitle="Choose how the island looks and behaves on your desktop." />
               <div className="section-heading first"><div><h2>Colour themes</h2><p>Changes are saved to the native island settings.</p></div></div>
@@ -456,7 +613,7 @@ export default function App() {
               </div>
               <div className="note-card"><ShieldCheck size={17} /><span>The media, clipboard, transfer, weather, Bluetooth, notification and hardware modules run in the standalone native helper. The helper uses a local settings file and does not inject into Windhawk or Explorer.</span></div>
               {runtime?.native_helper_error && <div className="error-card">{runtime.native_helper_error}<p>Build the native helper with CMake, then relaunch Dynamic Dock.</p></div>}
-              <div className="about-links"><a href="https://github.com/dffdf-sv/dynamic-dock" target="_blank" rel="noreferrer">GitHub repository <ExternalArrow /></a><a href="https://github.com/devcode90/Dynamic-Island-for-Windows" target="_blank" rel="noreferrer">MIT upstream project <ExternalArrow /></a></div>
+              <div className="about-links"><a href="https://github.com/dffdf-sv/dynamic-dock/releases" target="_blank" rel="noreferrer">View releases & update history <ExternalArrow /></a><a href="https://github.com/dffdf-sv/dynamic-dock" target="_blank" rel="noreferrer">GitHub repository <ExternalArrow /></a><a href="https://github.com/devcode90/Dynamic-Island-for-Windows" target="_blank" rel="noreferrer">MIT upstream project <ExternalArrow /></a></div>
             </>
           )}
 
@@ -465,6 +622,61 @@ export default function App() {
       </section>
       </div>
     </main>
+  );
+}
+
+function AdvancedSetting({ spec, value, onSave }: { spec: AdvancedSettingSpec; value: string; onSave: (value: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+
+  if (spec.kind === "toggle") {
+    const enabled = (draft || spec.defaultValue || "false") === "true";
+    return (
+      <div className="advanced-setting advanced-toggle">
+        <span className="advanced-setting-copy"><strong>{spec.label}</strong>{spec.description && <small>{spec.description}</small>}</span>
+        <button className={`toggle ${enabled ? "on" : ""}`} role="switch" aria-checked={enabled} onClick={() => { const next = enabled ? "false" : "true"; setDraft(next); onSave(next); }}><span /></button>
+      </div>
+    );
+  }
+
+  if (spec.kind === "select") {
+    return (
+      <label className="advanced-setting">
+        <span className="advanced-setting-copy"><strong>{spec.label}</strong>{spec.description && <small>{spec.description}</small>}</span>
+        <select value={draft} onChange={(event) => { setDraft(event.target.value); onSave(event.target.value); }}>
+          {(spec.options ?? []).map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+        </select>
+      </label>
+    );
+  }
+
+  if (spec.kind === "range") {
+    const current = Number(draft || spec.defaultValue || "0");
+    return (
+      <div className="advanced-setting">
+        <RangeField label={spec.label} value={current} min={spec.min ?? 0} max={spec.max ?? 100} step={spec.step ?? 1}
+          display={`${current}`} onChange={(next) => setDraft(String(next))} onCommit={() => onSave(draft)} />
+        {spec.description && <small>{spec.description}</small>}
+      </div>
+    );
+  }
+
+  if (spec.kind === "color") {
+    const colour = /^#[0-9a-fA-F]{6}$/.test(draft) ? draft : (spec.defaultValue ?? "#ffffff");
+    return (
+      <label className="advanced-setting">
+        <span className="advanced-setting-copy"><strong>{spec.label}</strong>{spec.description && <small>{spec.description}</small>}</span>
+        <span className="advanced-colour"><input type="color" value={colour} onChange={(event) => { setDraft(event.target.value); onSave(event.target.value); }} /><input className="text-field" value={draft} spellCheck={false} onChange={(event) => setDraft(event.target.value)} onBlur={() => { if (/^#[0-9a-fA-F]{6}$/.test(draft)) onSave(draft); }} /></span>
+      </label>
+    );
+  }
+
+  return (
+    <label className="advanced-setting">
+      <span className="advanced-setting-copy"><strong>{spec.label}</strong>{spec.description && <small>{spec.description}</small>}</span>
+      <input className="text-field" type={spec.kind === "number" ? "number" : "text"} min={spec.min} max={spec.max} value={draft}
+        onChange={(event) => setDraft(event.target.value)} onBlur={() => { if (spec.kind !== "number" || draft === "" || Number.isFinite(Number(draft))) onSave(draft); }} />
+    </label>
   );
 }
 
