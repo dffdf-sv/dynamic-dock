@@ -26,7 +26,7 @@ The interface may use WebView2 through Tauri, but operating-system functionality
 ## Design references
 
 - [Bloom](https://github.com/little-systems/bloom) — visual direction for the island, command centre, dock, physics-driven transitions and customisation. This is a design reference; do not copy Bloom source code or assets.
-- [Dynamic Island for Windows](https://github.com/devcode90/Dynamic-Island-for-Windows) — feature reference and MIT-licensed source for any individual implementation components deliberately adapted into this project.
+- [Dynamic Island for Windows](https://github.com/devcode90/Dynamic-Island-for-Windows) — MIT-licensed native feature implementation adapted into the standalone helper.
 
 ## Documentation
 
@@ -36,20 +36,22 @@ The interface may use WebView2 through Tauri, but operating-system functionality
 
 ## Run locally
 
-Requirements: Windows 10/11, Node.js 22+, and the Rust stable toolchain with the Windows C++ build tools installed.
+Requirements: Windows 10/11, Node.js 22+, Rust stable, CMake 3.24+ and the Visual Studio C++ build tools.
 
 ```powershell
+cmake -S src-tauri/native -B src-tauri/native/build -A x64
+cmake --build src-tauri/native/build --config Release --parallel
 npm install
 npm run tauri -- dev
 ```
 
-Create a production frontend build with `npm run build`. Create a Windows installer with `npm run tauri -- build`.
+Create a production frontend build with `npm run build`. Create Windows NSIS and MSI installers with `npm run tauri -- build`. The native helper is bundled as an application resource and launched by the Tauri settings app.
 
-The current shell includes an expandable island, four starter themes, a Modules overview, and shortcuts that open the relevant Windows Settings pages. The live OS integrations are not implemented yet.
+The standalone C++ helper adapts the MIT Dynamic Island for Windows implementation. Its Windhawk metadata/loader lifecycle has been replaced with a normal Win32 executable entry point, a local JSON settings bridge, and a settings file watcher. Volume and brightness flyout banners are disabled; quick settings remain in the Bloom-style Command Centre. The remaining dock and direct quick-toggle improvements are separate follow-on work.
 
 ## Development status
 
-This repository was empty when selected as the project base. These initial commits establish the product requirements, architecture boundaries and third-party licence handling. The application implementation and Windows integrations have not yet been added.
+The repository started empty. It now contains the React/Tauri settings application, a standalone native Dynamic Island helper adapted from the MIT upstream project, a local settings bridge, CMake build files and GitHub Actions for Windows installers.
 
 ## Licensing
 
