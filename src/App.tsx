@@ -12,6 +12,7 @@ import {
   Command,
   Download,
   Headphones,
+  Keyboard,
   LayoutGrid,
   Mic,
   Monitor,
@@ -19,6 +20,7 @@ import {
   Music2,
   Palette,
   Search,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -26,7 +28,7 @@ import {
   Wifi,
 } from "lucide-react";
 
-type Page = "controls" | "modules" | "appearance" | "about";
+type Page = "controls" | "modules" | "appearance" | "shortcuts" | "windhawk" | "about";
 type Theme = "obsidian" | "graphite" | "slate" | "nord" | "evergreen" | "espresso" | "plum" | "porcelain";
 type RuntimeInfo = {
   app_version: string;
@@ -81,8 +83,26 @@ const pageItems: { id: Page; label: string; icon: typeof SlidersHorizontal }[] =
   { id: "controls", label: "Quick Controls", icon: SlidersHorizontal },
   { id: "modules", label: "Modules", icon: LayoutGrid },
   { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+  { id: "windhawk", label: "Windhawk", icon: Settings },
   { id: "about", label: "About", icon: CircleHelp },
 ];
+
+const modifierOptions = [
+  { value: "ctrl_alt", label: "Ctrl + Alt" },
+  { value: "ctrl_shift", label: "Ctrl + Shift" },
+  { value: "alt_shift", label: "Alt + Shift" },
+  { value: "win_alt", label: "Win + Alt" },
+  { value: "ctrl_alt_shift", label: "Ctrl + Alt + Shift" },
+];
+const shortcutKeys = [
+  "A","B","C","D","E","F","G","H","I","J","K","L","M",
+  "N","O","P","Q","R","S","T","U","V","W","X","Y","Z",
+  "0","1","2","3","4","5","6","7","8","9","Space",
+  "F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12",
+];
+const simpleShortcutKeys = shortcutKeys.filter((key) => key.length === 1);
+
 
 export default function App() {
   const [page, setPage] = useState<Page>("controls");
@@ -114,6 +134,15 @@ export default function App() {
   const [fontFamily, setFontFamily] = useState("");
   const [clockFormat, setClockFormat] = useState("system");
   const [showSeconds, setShowSeconds] = useState(false);
+  const [hideShowEnabled, setHideShowEnabled] = useState(false);
+  const [hideShowModifiers, setHideShowModifiers] = useState("ctrl_alt");
+  const [hideShowKey, setHideShowKey] = useState("D");
+  const [lookupModifiers, setLookupModifiers] = useState("ctrl_alt");
+  const [lookupKey, setLookupKey] = useState("Space");
+  const [songIdModifiers, setSongIdModifiers] = useState("ctrl_alt");
+  const [songIdKey, setSongIdKey] = useState("");
+  const [micMuteModifiers, setMicMuteModifiers] = useState("ctrl_alt");
+  const [micMuteKey, setMicMuteKey] = useState("");
 
   const enabledCount = useMemo(
     () => modules.filter((item) => (settings[item.key] ?? (item.defaultOn ? "true" : "false")) === "true").length,
@@ -150,6 +179,15 @@ export default function App() {
       if (stored["Themes.FontFamily"]) setFontFamily(stored["Themes.FontFamily"]);
       if (stored["Modules.ClockFormat"]) setClockFormat(stored["Modules.ClockFormat"]);
       setShowSeconds((stored["Modules.ShowSeconds"] ?? "false") === "true");
+      setHideShowEnabled((stored["Shortcuts.HideShowHotkeyEnabled"] ?? "false") === "true");
+      setHideShowModifiers(stored["Shortcuts.HideShowModifiers"] ?? "ctrl_alt");
+      setHideShowKey(stored["Shortcuts.HideShowKey"] ?? "D");
+      setLookupModifiers(stored["Shortcuts.LookupModifiers"] ?? "ctrl_alt");
+      setLookupKey(stored["Shortcuts.LookupKey"] ?? "Space");
+      setSongIdModifiers(stored["Shortcuts.SongIdModifiers"] ?? "ctrl_alt");
+      setSongIdKey(stored["Shortcuts.SongIdKey"] ?? "");
+      setMicMuteModifiers(stored["Shortcuts.MicMuteModifiers"] ?? "ctrl_alt");
+      setMicMuteKey(stored["Shortcuts.MicMuteKey"] ?? "");
     }).catch((cause) => setError(String(cause)));
   }, []);
 
@@ -278,6 +316,59 @@ export default function App() {
             </>
           )}
 
+          {page === "shortcuts" && (
+            <>
+              <PageHeading eyebrow="INPUT & ACCESSIBILITY" title="Keyboard shortcuts" subtitle="Assign global hotkeys for Dynamic Dock actions. Changes are applied by the native helper." />
+              <div className="shortcut-list">
+                <div className="shortcut-card">
+                  <div className="shortcut-card-heading"><strong>Show / hide the island</strong><small>Toggle the island without using your mouse.</small></div>
+                  <label className="field checkbox-field"><span>Enable shortcut</span><button className={`toggle ${hideShowEnabled ? "on" : ""}`} role="switch" aria-checked={hideShowEnabled} onClick={() => { const next = !hideShowEnabled; setHideShowEnabled(next); void saveSetting("Shortcuts.HideShowHotkeyEnabled", String(next)); }}><span /></button></label>
+                  <div className="form-grid">
+                    <label className="field"><span>Modifiers</span><select value={hideShowModifiers} onChange={(event) => { setHideShowModifiers(event.target.value); void saveSetting("Shortcuts.HideShowModifiers", event.target.value); }}>{modifierOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+                    <label className="field"><span>Key</span><select value={hideShowKey} onChange={(event) => { setHideShowKey(event.target.value); void saveSetting("Shortcuts.HideShowKey", event.target.value); }}>{shortcutKeys.map((key) => <option key={key} value={key}>{key}</option>)}</select></label>
+                  </div>
+                </div>
+                <div className="shortcut-card">
+                  <div className="shortcut-card-heading"><strong>Quick Lookup</strong><small>Open the lookup card. Enable the Quick Lookup module in Modules.</small></div>
+                  <div className="form-grid">
+                    <label className="field"><span>Modifiers</span><select value={lookupModifiers} onChange={(event) => { setLookupModifiers(event.target.value); void saveSetting("Shortcuts.LookupModifiers", event.target.value); }}>{modifierOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+                    <label className="field"><span>Key</span><select value={lookupKey} onChange={(event) => { setLookupKey(event.target.value); void saveSetting("Shortcuts.LookupKey", event.target.value); }}>{[...simpleShortcutKeys, "Space"].map((key) => <option key={key} value={key}>{key}</option>)}</select></label>
+                  </div>
+                </div>
+                <div className="shortcut-card">
+                  <div className="shortcut-card-heading"><strong>Identify song</strong><small>Start song recognition. The Song Recognition module must be enabled.</small></div>
+                  <div className="form-grid">
+                    <label className="field"><span>Modifiers</span><select value={songIdModifiers} onChange={(event) => { setSongIdModifiers(event.target.value); void saveSetting("Shortcuts.SongIdModifiers", event.target.value); }}>{modifierOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+                    <label className="field"><span>Key</span><select value={songIdKey} onChange={(event) => { setSongIdKey(event.target.value); void saveSetting("Shortcuts.SongIdKey", event.target.value); }}><option value="">Disabled</option>{shortcutKeys.map((key) => <option key={key} value={key}>{key}</option>)}</select></label>
+                  </div>
+                </div>
+                <div className="shortcut-card">
+                  <div className="shortcut-card-heading"><strong>Toggle microphone mute</strong><small>Use your microphone's mute state where the device supports it.</small></div>
+                  <div className="form-grid">
+                    <label className="field"><span>Modifiers</span><select value={micMuteModifiers} onChange={(event) => { setMicMuteModifiers(event.target.value); void saveSetting("Shortcuts.MicMuteModifiers", event.target.value); }}>{modifierOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+                    <label className="field"><span>Key</span><select value={micMuteKey} onChange={(event) => { setMicMuteKey(event.target.value); void saveSetting("Shortcuts.MicMuteKey", event.target.value); }}><option value="">Disabled</option>{simpleShortcutKeys.map((key) => <option key={key} value={key}>{key}</option>)}</select></label>
+                  </div>
+                </div>
+              </div>
+              <div className="note-card"><Keyboard size={17} /><span>Choose shortcuts that are not already used by Windows or another app. The native helper unregisters and re-registers them automatically when you save.</span></div>
+            </>
+          )}
+
+          {page === "windhawk" && (
+            <>
+              <PageHeading eyebrow="OPTIONAL INTEGRATION" title="Windhawk settings" subtitle="Open the Windhawk desktop app to manage its installed mods and global options." />
+              <div className="about-hero"><span className="about-logo"><Settings size={28} /></span><div><h2>Windhawk</h2><p>Dynamic Dock runs independently; Windhawk is optional and is not required for the island.</p></div></div>
+              <div className="about-grid">
+                <InfoTile label="Dynamic Dock mode" value="Standalone native helper" />
+                <InfoTile label="Windhawk required" value="No" />
+              </div>
+              <div className="windhawk-actions">
+                <button className="primary-button" onClick={() => { setError(""); void invoke("open_windhawk_settings").catch((cause) => setError(String(cause))); }}><Settings size={16} /> Open Windhawk app / settings</button>
+              </div>
+              <div className="note-card"><ShieldCheck size={17} /><span>This opens the installed Windhawk manager. Dynamic Dock's own island preferences remain in the Appearance, Modules and Keyboard shortcuts sections here.</span></div>
+            </>
+          )}
+
           {page === "appearance" && (
             <>
               <PageHeading eyebrow="PERSONALISATION" title="Appearance" subtitle="Choose how the island looks and behaves on your desktop." />
@@ -352,7 +443,7 @@ export default function App() {
               </div>
               <div className="note-card"><ShieldCheck size={17} /><span>The media, clipboard, transfer, weather, Bluetooth, notification and hardware modules run in the standalone native helper. The helper uses a local settings file and does not inject into Windhawk or Explorer.</span></div>
               {runtime?.native_helper_error && <div className="error-card">{runtime.native_helper_error}<p>Build the native helper with CMake, then relaunch Dynamic Dock.</p></div>}
-              <div className="about-links"><button className="secondary-button" onClick={() => { void invoke("open_windhawk_settings").catch((cause) => setError(String(cause))); }}>Open Windhawk settings</button><a href="https://github.com/dffdf-sv/dynamic-dock" target="_blank" rel="noreferrer">GitHub repository <ExternalArrow /></a><a href="https://github.com/devcode90/Dynamic-Island-for-Windows" target="_blank" rel="noreferrer">MIT upstream project <ExternalArrow /></a></div>
+              <div className="about-links"><a href="https://github.com/dffdf-sv/dynamic-dock" target="_blank" rel="noreferrer">GitHub repository <ExternalArrow /></a><a href="https://github.com/devcode90/Dynamic-Island-for-Windows" target="_blank" rel="noreferrer">MIT upstream project <ExternalArrow /></a></div>
             </>
           )}
 
