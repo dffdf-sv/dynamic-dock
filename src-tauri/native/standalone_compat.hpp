@@ -159,9 +159,16 @@ inline void Initialize() {
         g_values[L"App.VolumeSideOsdMigrated"] = L"true";
     }
 
+    const bool brightnessSideOsdMigrated =
+        g_values[L"App.BrightnessSideOsdMigrated"] == L"true";
+    if (!brightnessSideOsdMigrated) {
+        g_values[L"Modules.Brightness"] = L"true";
+        g_values[L"App.BrightnessSideOsdMigrated"] = L"true";
+    }
+
     g_runtimeValues.clear();
     LoadRuntimeFileLocked();
-    if (!volumeSideOsmigrated || !std::filesystem::exists(std::filesystem::path(g_configPath), ec)) SaveLocked();
+    if (!volumeSideOsmigrated || !brightnessSideOsdMigrated || !std::filesystem::exists(std::filesystem::path(g_configPath), ec)) SaveLocked();
 }
 inline void Reload() {
     std::lock_guard lock(g_mutex);
