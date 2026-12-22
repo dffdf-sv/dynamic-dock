@@ -318,7 +318,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
 
 /* Bloom-inspired settings shell: native Mica, compact navigation and quiet grouped surfaces. */
 html, body, #root {
-  background: transparent !important;
+  background: var(--surface) !important;
 }
 body { overflow: hidden; }
 .settings-app {
@@ -330,13 +330,11 @@ body { overflow: hidden; }
   overflow: hidden;
   border: 1px solid rgba(255,255,255,.12);
   border-radius: 13px;
-  background: rgba(18,18,22,.42);
-  backdrop-filter: blur(25px) saturate(180%);
-  -webkit-backdrop-filter: blur(25px) saturate(180%);
+  background: var(--surface);
   box-shadow: 0 5px 28px rgba(0,0,0,.28);
 }
 :root[data-theme="porcelain"] .settings-app {
-  background: rgba(245,244,240,.76);
+  background: var(--surface);
   border-color: rgba(20,20,25,.13);
 }
 .window-titlebar {

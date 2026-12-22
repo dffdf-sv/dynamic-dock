@@ -8899,7 +8899,7 @@ std::atomic<bool> g_running = false;
 std::atomic<int> g_idleTab = 0;
 // True while a media pill exists, i.e. while the Lyrics tab can be shown.
 // Set by the render loop; read by ActiveTabCount().
-std::atomic<bool> g_lyricsTabAvailable{false};
+std::atomic<bool> g_mediaTabAvailable{false};
 
 // Lyrics sync offset. Written rarely (settings load, right-click nudge, default-output
 // change) and only read by draw code, so no locks are needed.
@@ -9315,9 +9315,9 @@ int ActiveTabCount(const Settings& settings) {
     if (settings.clipboardTab) ++count;
     if (settings.bluetoothTab) ++count;
     if (settings.quickControls) ++count;
-    // The media player gets a separate Clock tab in addition to its own tab.
-    if (g_lyricsTabAvailable.load(std::memory_order_relaxed)) ++count;
-    if (settings.lyrics && g_lyricsTabAvailable.load(std::memory_order_relaxed)) ++count;
+    // Media mode adds a Clock tab before Media, plus Lyrics at the end when enabled.
+    if (g_mediaTabAvailable.load(std::memory_order_relaxed)) ++count;
+    if (settings.lyrics && g_mediaTabAvailable.load(std::memory_order_relaxed)) ++count;
     return count;
 }
 
@@ -9332,18 +9332,23 @@ int NormalizedTabIndex(const Settings& settings) {
 // is actually on screen, so that check needs the card's real index rather than
 // assuming it is the last tab -- which stopped being true once the File Tray
 // was added after it.
-// With "Pin lyrics as first tab" on (and a Lyrics tab present), the media view's
-// order is: lyrics, media, calendar, ... so the media tab and every tab after it
-// sit one position later. Returns the media tab's index: 0 normally, 1 when pinned.
-int MediaTabIndex(const Settings& settings) {
-    return (settings.lyricsPinnedFirst && settings.lyrics &&
-            g_lyricsTabAvailable.load(std::memory_order_relaxed)) ? 1 : 0;
+// In media mode the fixed order starts Clock (0), Media (1), Quick Controls (2).
+// In idle mode there is no Media tab and the clock occupies index 0.
+int MediaTabIndex(const Settings&) {
+    return g_mediaTabAvailable.load(std::memory_order_relaxed) ? 1 : 0;
+}
+
+// Number of fixed pages inserted before optional dashboards in media mode.
+int MediaViewModuleOffset(const Settings& settings) {
+    if (!g_mediaTabAvailable.load(std::memory_order_relaxed)) return 0;
+    return 1 + (settings.quickControls ? 1 : 0);
 }
 
 // Weather comes right after the calendar, then Air Quality.
 // In the idle view (no media) the tab list never has a pinned Lyrics tab in front.
 int WeatherTabIndexIn(const Settings& settings, bool mediaView) {
-    return settings.weather ? PrimaryAndCalendarCount(settings) + (mediaView ? MediaTabIndex(settings) : 0) : -1;
+    return settings.weather ? PrimaryAndCalendarCount(settings) +
+           (mediaView ? MediaViewModuleOffset(settings) : 0) : -1;
 }
 
 bool AirQualityTabOn(const Settings& settings) { return settings.weather && settings.airQuality; }
@@ -9351,22 +9356,27 @@ bool AirQualityTabOn(const Settings& settings) { return settings.weather && sett
 // Transfers comes right after Air quality.
 int TransfersTabIndexIn(const Settings& settings, bool mediaView) {
     if (!settings.transfers) return -1;
-    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) + (mediaView ? MediaTabIndex(settings) : 0);
+    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) +
+           (AirQualityTabOn(settings) ? 1 : 0) +
+           (mediaView ? MediaViewModuleOffset(settings) : 0);
 }
 
 int HardwareMonitorTabIndex(const Settings& settings) {
     if (!settings.hardwareMonitorModule) {
         return -1;
     }
-    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) + MediaTabIndex(settings);
+    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) +
+           (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
+           MediaViewModuleOffset(settings);
 }
 
 int FileTrayTabIndex(const Settings& settings) {
     if (!settings.fileTrayModule) {
         return -1;
     }
-    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
-           (settings.hardwareMonitorModule ? 1 : 0) + MediaTabIndex(settings);
+    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) +
+           (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
+           (settings.hardwareMonitorModule ? 1 : 0) + MediaViewModuleOffset(settings);
 }
 
 // The Clipboard tab comes right after the File Tray.
@@ -9374,16 +9384,20 @@ int ClipboardTabIndex(const Settings& settings) {
     if (!settings.clipboardTab) {
         return -1;
     }
-    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
-           (settings.hardwareMonitorModule ? 1 : 0) + (settings.fileTrayModule ? 1 : 0) + MediaTabIndex(settings);
+    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) +
+           (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
+           (settings.hardwareMonitorModule ? 1 : 0) + (settings.fileTrayModule ? 1 : 0) +
+           MediaViewModuleOffset(settings);
 }
 
 int QuickControlsTabIndex(const Settings& settings, bool mediaView = false) {
     if (!settings.quickControls) return -1;
-    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) +
-           (settings.transfers ? 1 : 0) + (settings.hardwareMonitorModule ? 1 : 0) + (settings.fileTrayModule ? 1 : 0) +
-           (settings.clipboardTab ? 1 : 0) + (settings.bluetoothTab ? 1 : 0) +
-           (mediaView ? MediaTabIndex(settings) : 0);
+    // In media mode it is always the third page: Clock, Media, Quick Controls.
+    if (mediaView) return 2;
+    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) +
+           (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
+           (settings.hardwareMonitorModule ? 1 : 0) + (settings.fileTrayModule ? 1 : 0) +
+           (settings.clipboardTab ? 1 : 0) + (settings.bluetoothTab ? 1 : 0);
 }
 
 // ── what the Transfers card's icons do ───────────────────────────────────────
@@ -28018,12 +28032,12 @@ class Renderer {
         if (expandedAlpha > 0.01f && mask && layer) {
             target_->PushLayer(D2D1::LayerParameters(rect, mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), expandedAlpha, nullptr, D2D1_LAYER_OPTIONS_NONE), layer);
 
-            // Order must match ActiveTabCount()/FileTrayTabIndex().
+            // Keep the first three media-mode pages stable: Clock, Media, Quick Controls.
+            // Optional dashboards follow, with Lyrics at the end.
             std::vector<int> activeTabs;
-            // Lyrics goes first when pinned; otherwise it stays last. Must match MediaTabIndex().
-            const bool lyricsFirst = settings.lyricsPinnedFirst && settings.lyrics;
-            if (lyricsFirst) activeTabs.push_back(5);  // Lyrics (pinned first)
-            activeTabs.push_back(0); // Media
+            activeTabs.push_back(11); // Clock (first)
+            activeTabs.push_back(0);  // Media (second)
+            if (settings.quickControls) activeTabs.push_back(10); // Quick Controls (third)
             if (settings.calendarTab) activeTabs.push_back(1); // Calendar
             if (settings.weather) activeTabs.push_back(2);
             if (AirQualityTabOn(settings)) activeTabs.push_back(7);  // Air quality
@@ -28032,9 +28046,8 @@ class Renderer {
             if (settings.fileTrayModule) activeTabs.push_back(4);
             if (settings.clipboardTab) activeTabs.push_back(9);       // Clipboard
             if (settings.bluetoothTab) activeTabs.push_back(6);
-            if (settings.quickControls) activeTabs.push_back(10);
-            activeTabs.push_back(11);  // Clock, separate from the media player
-            if (settings.lyrics && !lyricsFirst) activeTabs.push_back(5);  // Lyrics (last)
+            if (settings.lyrics && g_mediaTabAvailable.load(std::memory_order_relaxed))
+                activeTabs.push_back(5); // Lyrics (last)
 
             // Same settings object as the list above, so the index can't be
             // normalised against a tab set that no longer matches.
@@ -36762,8 +36775,8 @@ DWORD WINAPI RenderThreadProc(void*) {
         }
 
         const std::vector<IslandKind> kinds = ChooseActivities(snapshot, *frameSettings, now);
-        g_lyricsTabAvailable.store(
-            frameSettings->lyrics && std::find(kinds.begin(), kinds.end(), IslandKind::Media) != kinds.end(),
+        g_mediaTabAvailable.store(
+            std::find(kinds.begin(), kinds.end(), IslandKind::Media) != kinds.end(),
             std::memory_order_relaxed);
         Activity primary = ActivityForKind(kinds[0], *frameSettings, snapshot);
         std::optional<Activity> secondary;

@@ -259,7 +259,12 @@ pub fn run() {
                             let _ = window.set_focus();
                         }
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Some(state) = app.try_state::<NativeIslandProcess>() {
+                            stop_native_helper(&state);
+                        }
+                        app.exit(0);
+                    },
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
