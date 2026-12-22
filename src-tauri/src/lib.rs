@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, RunEvent, WindowEvent,
+};
 
 #[derive(Default)]
 struct NativeIslandProcess {
@@ -292,16 +296,66 @@ pub fn run() {
         .setup(|app| {
             let process = start_native_helper(app.handle());
             app.manage(process);
+
+            let open_item = MenuItem::with_id(app, "open", "Open Dynamic Dock", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Dynamic Dock", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            let icon = app.default_window_icon().cloned()
+                .ok_or("Dynamic Dock tray icon is missing")?;
+
+            TrayIconBuilder::new()
+                .icon(icon)
+                .menu(&menu)
+                .tooltip("Dynamic Dock")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Dynamic Dock");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == "main" => {
+            api.prevent_close();
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.hide();
+            }
+        }
+        RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<NativeIslandProcess>() {
                 stop_native_helper(&state);
             }
         }
+        _ => {}
     });
 }
