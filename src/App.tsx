@@ -350,7 +350,7 @@ export default function App() {
               </div>
               <div className="note-card"><ShieldCheck size={17} /><span>The media, clipboard, transfer, weather, Bluetooth, notification and hardware modules run in the standalone native helper. The helper uses a local settings file and does not inject into Windhawk or Explorer.</span></div>
               {runtime?.native_helper_error && <div className="error-card">{runtime.native_helper_error}<p>Build the native helper with CMake, then relaunch Dynamic Dock.</p></div>}
-              <div className="about-links"><a href="https://github.com/dffdf-sv/dynamic-dock" target="_blank" rel="noreferrer">GitHub repository <ExternalArrow /></a><a href="https://github.com/devcode90/Dynamic-Island-for-Windows" target="_blank" rel="noreferrer">MIT upstream project <ExternalArrow /></a></div>
+              <div className="about-links"><button className="secondary-button" onClick={() => { void invoke("open_windhawk_settings").catch((cause) => setError(String(cause))); }}>Open Windhawk settings</button><a href="https://github.com/dffdf-sv/dynamic-dock" target="_blank" rel="noreferrer">GitHub repository <ExternalArrow /></a><a href="https://github.com/devcode90/Dynamic-Island-for-Windows" target="_blank" rel="noreferrer">MIT upstream project <ExternalArrow /></a></div>
             </>
           )}
 
