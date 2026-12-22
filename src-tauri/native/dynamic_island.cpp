@@ -7950,6 +7950,7 @@ struct Settings {
     float animationSpeed = 1.0f;
     bool media = true;
     bool mediaAutoExpand = false;
+    bool quickControls = true;
     bool clipboard = true;
     bool statusCountdownProgress = false;
     bool battery = true;
@@ -9305,6 +9306,7 @@ int ActiveTabCount(const Settings& settings) {
     if (settings.fileTrayModule) ++count;
     if (settings.clipboardTab) ++count;
     if (settings.bluetoothTab) ++count;
+    if (settings.quickControls) ++count;
     if (settings.lyrics && g_lyricsTabAvailable.load(std::memory_order_relaxed)) ++count;
     return count;
 }
@@ -9364,6 +9366,14 @@ int ClipboardTabIndex(const Settings& settings) {
     }
     return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) + (settings.transfers ? 1 : 0) +
            (settings.hardwareMonitorModule ? 1 : 0) + (settings.fileTrayModule ? 1 : 0) + MediaTabIndex(settings);
+}
+
+int QuickControlsTabIndex(const Settings& settings, bool mediaView = false) {
+    if (!settings.quickControls) return -1;
+    return PrimaryAndCalendarCount(settings) + (settings.weather ? 1 : 0) + (AirQualityTabOn(settings) ? 1 : 0) +
+           (settings.transfers ? 1 : 0) + (settings.hardwareMonitorModule ? 1 : 0) + (settings.fileTrayModule ? 1 : 0) +
+           (settings.clipboardTab ? 1 : 0) + (settings.bluetoothTab ? 1 : 0) +
+           (mediaView ? MediaTabIndex(settings) : 0);
 }
 
 // ── what the Transfers card's icons do ───────────────────────────────────────
@@ -10943,6 +10953,7 @@ void LoadSettings() {
 
     next.media = Wh_GetIntSetting(L"Modules.Media") != 0;
     next.mediaAutoExpand = Wh_GetIntSetting(L"Modules.MediaAutoExpand") != 0;
+    next.quickControls = Wh_GetIntSetting(L"Modules.QuickControls") != 0;
     next.volume = Wh_GetIntSetting(L"Modules.Volume") != 0;
     if (!next.volume) {
         std::lock_guard lock(g_stateMutex);
@@ -25757,6 +25768,39 @@ class Renderer {
     }
 
     // Bluetooth tab: every connected device with the battery Windows reports, in the File Tray's row style.
+    void DrawQuickControlsDashboard(D2D1_RECT_F rect, float scale) {
+        const float left = rect.left + 18.0f * scale;
+        const float top = rect.top + 42.0f * scale;
+        const float gapX = 10.0f * scale;
+        const float gapY = 7.0f * scale;
+        const float tileW = (rect.right - rect.left - 36.0f * scale - gapX) * 0.5f;
+        const float tileH = 35.0f * scale;
+        const wchar_t* labels[] = {L"Wi-Fi", L"Bluetooth", L"Sound", L"Display", L"Focus", L"Power"};
+        const wchar_t* details[] = {L"Network settings", L"Device settings", L"Audio settings", L"Brightness settings", L"Notifications", L"Power settings"};
+        ComPtr<ID2D1SolidColorBrush> tileBrush;
+        if (FAILED(target_->CreateSolidColorBrush(material_.raisedStrong, &tileBrush)) || !tileBrush) return;
+        D2D1_RECT_F heading = D2D1::RectF(rect.left + 20.0f * scale, rect.top + 13.0f * scale,
+                                           rect.right - 20.0f * scale, rect.top + 38.0f * scale);
+        target_->DrawTextW(L"Quick controls", 14, textFormat_.Get(), heading,
+                           textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        for (int i = 0; i < 6; ++i) {
+            const int row = i / 2;
+            const int col = i % 2;
+            const float x = left + col * (tileW + gapX);
+            const float y = top + row * (tileH + gapY);
+            D2D1_RECT_F tile = D2D1::RectF(x, y, x + tileW, y + tileH);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(tile, 9.0f * scale, 9.0f * scale), tileBrush.Get());
+            D2D1_RECT_F nameRect = D2D1::RectF(tile.left + 10.0f * scale, tile.top + 2.0f * scale,
+                                                tile.right - 8.0f * scale, tile.top + 19.0f * scale);
+            D2D1_RECT_F detailRect = D2D1::RectF(tile.left + 10.0f * scale, tile.top + 17.0f * scale,
+                                                  tile.right - 8.0f * scale, tile.bottom - 1.0f * scale);
+            target_->DrawTextW(labels[i], static_cast<UINT32>(wcslen(labels[i])), smallTextFormat_.Get(),
+                               nameRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            target_->DrawTextW(details[i], static_cast<UINT32>(wcslen(details[i])), smallTextFormat_.Get(),
+                               detailRect, mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
     void DrawBluetoothDashboard(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, float scale) {
         if (settings.bluetoothShowBattery) g_btTabSeenAt.store(NowSeconds(), std::memory_order_relaxed);
         const float padX = FileTrayLayout::kPadX * scale;
@@ -27298,6 +27342,7 @@ class Renderer {
             if (settings.fileTrayModule) activeTabs.push_back(4);
             if (settings.clipboardTab) activeTabs.push_back(9);       // Clipboard
             if (settings.bluetoothTab) activeTabs.push_back(6);
+            if (settings.quickControls) activeTabs.push_back(10);
 
             int maxTabs = static_cast<int>(activeTabs.size());
             int tabIdx = NormalizedTabIndex(settings);
@@ -27327,6 +27372,7 @@ class Renderer {
                 else if (activeTabId == 6) DrawBluetoothDashboard(state, fullRect, settings, scale);
                 else if (activeTabId == 7) DrawAirQualityDashboard(state, fullRect, settings, now, scale);
                 else if (activeTabId == 8) DrawTransfersDashboard(state, fullRect, settings, now, scale);
+                else if (activeTabId == 10) DrawQuickControlsDashboard(fullRect, scale);
             });
 
             DrawTabPagination(fullRect, maxTabs);
@@ -27705,6 +27751,7 @@ class Renderer {
             if (settings.fileTrayModule) activeTabs.push_back(4);
             if (settings.clipboardTab) activeTabs.push_back(9);       // Clipboard
             if (settings.bluetoothTab) activeTabs.push_back(6);
+            if (settings.quickControls) activeTabs.push_back(10);
             if (settings.lyrics && !lyricsFirst) activeTabs.push_back(5);  // Lyrics (last)
 
             // Same settings object as the list above, so the index can't be
@@ -27962,6 +28009,8 @@ class Renderer {
                 DrawAirQualityDashboard(state, rect, settings, now, 1.0f);
             } else if (activeTabId == 8) {
                 DrawTransfersDashboard(state, rect, settings, now, 1.0f);
+            } else if (activeTabId == 10) {
+                DrawQuickControlsDashboard(rect, 1.0f);
             } else if (activeTabId == 5) {
                 // Laid out at the final expanded size and pinned to the top, so growing
                 // the island only reveals the lyrics instead of sliding them around.
@@ -35484,6 +35533,26 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     std::lock_guard lock(g_stateMutex);
                     kinds = ChooseActivities(g_state, settings, NowSeconds());
                 mediaActive = !kinds.empty() && kinds.front() == IslandKind::Media;
+                }
+
+                // Quick Controls are presented as an island dashboard tab. Each tile opens
+                // the corresponding Windows control page rather than faking a toggle state.
+                if (settings.quickControls && NormalizedTabIndex(settings) == QuickControlsTabIndex(settings, mediaActive)) {
+                    const MediaContentPoint quickPoint = MediaContentFromClient(xPos, yPos);
+                    if (quickPoint.valid && quickPoint.y >= 42.0f && quickPoint.y < 168.0f) {
+                        const int row = static_cast<int>((quickPoint.y - 42.0f) / 42.0f);
+                        const int col = quickPoint.x < quickPoint.width * 0.5f ? 0 : 1;
+                        const int choice = row * 2 + col;
+                        const wchar_t* pages[] = {
+                            L"ms-settings:network-wifi", L"ms-settings:bluetooth",
+                            L"ms-settings:sound", L"ms-settings:display",
+                            L"ms-settings:notifications", L"ms-settings:powersleep"
+                        };
+                        if (choice >= 0 && choice < 6) {
+                            ShellExecuteW(nullptr, L"open", pages[choice], nullptr, nullptr, SW_SHOWNORMAL);
+                            return 0;
+                        }
+                    }
                 }
 
                 // Song recognition card: open the track when found, otherwise dismiss / cancel.
