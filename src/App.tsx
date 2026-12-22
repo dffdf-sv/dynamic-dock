@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow, Effect } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { Effect } from "@tauri-apps/api/window";
 import {
   Activity,
   Battery,
@@ -29,7 +30,7 @@ import {
   X,
 } from "lucide-react";
 
-const settingsWindow = getCurrentWindow();
+const settingsWindow = getCurrentWebviewWindow();
 
 type Page = "controls" | "modules" | "appearance" | "shortcuts" | "windhawk" | "about";
 type Theme = "obsidian" | "graphite" | "slate" | "nord" | "evergreen" | "espresso" | "plum" | "porcelain";
