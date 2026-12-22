@@ -38060,18 +38060,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     DynamicDockStandalone::Initialize();
 
-    if (!WhTool_ModInit()) {
-        ReleaseMutex(instanceMutex);
-        CloseHandle(instanceMutex);
-        return 3;
-    }
-
+    // Create the named stop event before starting workers so the Tauri parent
+    // can always request a clean shutdown, even if it exits during startup.
     HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DynamicDock_NativeIsland_Stop");
     if (!stopEvent) {
-        WhTool_ModUninit();
         ReleaseMutex(instanceMutex);
         CloseHandle(instanceMutex);
         return 4;
+    }
+
+    if (!WhTool_ModInit()) {
+        CloseHandle(stopEvent);
+        ReleaseMutex(instanceMutex);
+        CloseHandle(instanceMutex);
+        return 3;
     }
 
     HANDLE settingsWatcher = CreateThread(nullptr, 0, DynamicDockSettingsWatcher, nullptr, 0, nullptr);
