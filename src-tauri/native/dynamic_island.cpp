@@ -94,6 +94,7 @@
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
+#include <winrt/Windows.Devices.Radios.h>
 
 // Windows SDK headers may define "small" as an IDL annotation macro. The
 // upstream source uses "small" as a normal local variable in several places.
@@ -7432,6 +7433,7 @@ private:
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"Windhawk.DynamicIslandForWindows";
+constexpr UINT WM_APP_SYSTEM_CONTROL = WM_APP + 0x44D;
 constexpr UINT WM_APP_LAYOUT_CHANGED = WM_APP + 0x442;
 constexpr UINT WM_APP_NEW_EVENT = WM_APP + 0x443;
 // RegisterHotKey cannot associate a hot key with a window created by another
@@ -18047,6 +18049,43 @@ int ReadPanelBrightness(bool onAc) {
     return ClampInt(level, 0, 100);
 }
 
+void SetPanelBrightness(int percent) {
+    constexpr DWORD kIoctlQueryDisplayBrightness = 0x230498;
+    constexpr DWORD kIoctlSetDisplayBrightness = 0x23049C;
+    struct DisplayBrightness {
+        UCHAR policy;
+        UCHAR acBrightness;
+        UCHAR dcBrightness;
+    };
+
+    HANDLE lcd = CreateFileW(L"\\\\.\\LCD", GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (lcd == INVALID_HANDLE_VALUE) return;
+
+    DisplayBrightness db{};
+    DWORD returned = 0;
+    const bool queried = DeviceIoControl(lcd, kIoctlQueryDisplayBrightness, nullptr, 0,
+                                         &db, sizeof(db), &returned, nullptr) &&
+                         returned >= sizeof(db);
+    if (queried) {
+        SYSTEM_POWER_STATUS power{};
+        GetSystemPowerStatus(&power);
+        const UCHAR level = static_cast<UCHAR>(ClampInt(percent, 0, 100));
+        if (power.ACLineStatus != 0) {
+            db.acBrightness = level;
+            db.policy = static_cast<UCHAR>(db.policy | 1);
+        } else {
+            db.dcBrightness = level;
+            db.policy = static_cast<UCHAR>(db.policy | 2);
+        }
+        returned = 0;
+        DeviceIoControl(lcd, kIoctlSetDisplayBrightness, &db, sizeof(db),
+                        nullptr, 0, &returned, nullptr);
+    }
+    CloseHandle(lcd);
+    if (queried) UpdateBrightnessSnapshot();
+}
+
 void UpdateBrightnessSnapshot() {
     SYSTEM_POWER_STATUS power = {};
     GetSystemPowerStatus(&power);
@@ -18069,6 +18108,109 @@ void UpdateBrightnessSnapshot() {
     g_lastBrightness = level;
     g_brightnessPowerSource = power.ACLineStatus;
     g_brightnessInitialized = true;
+}
+
+// Quick Controls radio state. Radio changes run on worker threads: Radio's
+// WinRT async operations must not block the island's render / input thread.
+namespace {
+std::atomic<int> g_wifiRadioState{-1};       // -1 unknown, 0 off, 1 on
+std::atomic<int> g_bluetoothRadioState{-1};
+std::atomic<bool> g_radioStateQueryStarted{false};
+int g_quickControlsDrag = 0;                 // 0 none, 1 volume, 2 brightness
+
+void PublishRadioStateChange() {
+    if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_NEW_EVENT, 0, 0);
+}
+
+void RefreshQuickControlRadioStates() {
+    if (g_radioStateQueryStarted.exchange(true)) return;
+    std::thread([] {
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            using namespace winrt::Windows::Devices::Radios;
+            (void)Radio::RequestAccessAsync().get();
+            for (const Radio& radio : Radio::GetRadiosAsync().get()) {
+                const int state = radio.State() == RadioState::On ? 1 : 0;
+                if (radio.Kind() == RadioKind::WiFi) g_wifiRadioState.store(state);
+                else if (radio.Kind() == RadioKind::Bluetooth) g_bluetoothRadioState.store(state);
+            }
+            winrt::uninit_apartment();
+        } catch (const winrt::hresult_error& error) {
+            Wh_Log(L"Quick Controls: radio status query failed (0x%08X).",
+                   static_cast<unsigned>(error.code()));
+        } catch (...) {
+            Wh_Log(L"Quick Controls: radio status query failed.");
+        }
+        PublishRadioStateChange();
+    }).detach();
+}
+
+void ToggleQuickControlRadio(winrt::Windows::Devices::Radios::RadioKind kind) {
+    std::thread([kind] {
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            using namespace winrt::Windows::Devices::Radios;
+            const auto access = Radio::RequestAccessAsync().get();
+            if (access != RadioAccessStatus::Allowed) {
+                winrt::uninit_apartment();
+                return;
+            }
+            for (const Radio& radio : Radio::GetRadiosAsync().get()) {
+                if (radio.Kind() != kind) continue;
+                const bool turnOn = radio.State() != RadioState::On;
+                const auto changed = radio.SetStateAsync(turnOn ? RadioState::On : RadioState::Off).get();
+                if (changed == RadioAccessStatus::Allowed) {
+                    const int state = turnOn ? 1 : 0;
+                    if (kind == RadioKind::WiFi) g_wifiRadioState.store(state);
+                    else if (kind == RadioKind::Bluetooth) g_bluetoothRadioState.store(state);
+                } else {
+                    const int state = radio.State() == RadioState::On ? 1 : 0;
+                    if (kind == RadioKind::WiFi) g_wifiRadioState.store(state);
+                    else if (kind == RadioKind::Bluetooth) g_bluetoothRadioState.store(state);
+                }
+                break;
+            }
+            winrt::uninit_apartment();
+        } catch (const winrt::hresult_error& error) {
+            Wh_Log(L"Quick Controls: radio toggle failed (0x%08X).",
+                   static_cast<unsigned>(error.code()));
+        } catch (...) {
+            Wh_Log(L"Quick Controls: radio toggle failed.");
+        }
+        PublishRadioStateChange();
+    }).detach();
+}
+}  // namespace
+
+void SetSystemVolumePercent(int percent) {
+    if (!g_endpointVolume) return;
+    const float level = Clamp(percent / 100.0f, 0.0f, 1.0f);
+    if (FAILED(g_endpointVolume->SetMasterVolumeLevelScalar(level, &GUID_NULL))) return;
+    g_endpointVolume->SetMute(FALSE, &GUID_NULL);
+    BOOL muted = FALSE;
+    g_endpointVolume->GetMute(&muted);
+    ApplyVolumeReading(level, muted != FALSE, true);
+}
+
+void AdjustSystemVolumeForKey(DWORD key) {
+    if (!g_endpointVolume) return;
+    float level = 0.0f;
+    BOOL muted = FALSE;
+    if (FAILED(g_endpointVolume->GetMasterVolumeLevelScalar(&level))) return;
+    g_endpointVolume->GetMute(&muted);
+    if (key == VK_VOLUME_MUTE) {
+        const BOOL nextMute = muted ? FALSE : TRUE;
+        if (SUCCEEDED(g_endpointVolume->SetMute(nextMute, &GUID_NULL))) {
+            ApplyVolumeReading(level, nextMute != FALSE, true);
+        }
+        return;
+    }
+    const float delta = key == VK_VOLUME_UP ? 0.04f : -0.04f;
+    level = Clamp(level + delta, 0.0f, 1.0f);
+    if (SUCCEEDED(g_endpointVolume->SetMasterVolumeLevelScalar(level, &GUID_NULL))) {
+        g_endpointVolume->SetMute(FALSE, &GUID_NULL);
+        ApplyVolumeReading(level, false, true);
+    }
 }
 
 // ---- Privacy indicator helpers ----
