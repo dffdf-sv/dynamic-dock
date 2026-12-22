@@ -55,6 +55,7 @@ const themeOptions: { id: Theme; label: string; color: string; description: stri
 ];
 
 const modules = [
+  { key: "Modules.QuickControls", label: "Quick Controls", description: "Show Wi-Fi, Bluetooth, sound, display, focus and power shortcuts inside the island", icon: SlidersHorizontal, defaultOn: true },
   { key: "Modules.Media", label: "Media player", description: "Album art, playback, seeking and multiple media sources", icon: Music2, defaultOn: true },
   { key: "Modules.Volume", label: "Volume indicator", description: "Show the volume alert at the right edge of the screen when audio changes", icon: Headphones, defaultOn: true },
   { key: "Modules.Brightness", label: "Brightness indicator", description: "Show brightness changes using the side-screen level popup", icon: Sun, defaultOn: true },
@@ -224,14 +225,7 @@ const advancedGroups: { title: string; description: string; settings: AdvancedSe
   },
 ];
 
-const quickSettings = [
-  { id: "wifi", label: "Wi-Fi", detail: "Networks and connection", icon: Wifi },
-  { id: "bluetooth", label: "Bluetooth", detail: "Devices and pairing", icon: Bluetooth },
-  { id: "sound", label: "Sound", detail: "Audio output and input", icon: Headphones },
-  { id: "display", label: "Display", detail: "Screen and brightness", icon: Sun },
-  { id: "notifications", label: "Do Not Disturb", detail: "Windows notification settings", icon: Moon },
-  { id: "battery", label: "Power", detail: "Battery and power mode", icon: Battery },
-] as const;
+
 
 const pageItems: { id: Page; label: string; icon: typeof SlidersHorizontal }[] = [
   { id: "controls", label: "General", icon: SlidersHorizontal },
@@ -370,14 +364,7 @@ export default function App() {
     }
   };
 
-  const openSettings = async (target: string) => {
-    setError("");
-    try {
-      await invoke("open_windows_settings", { page: target });
-    } catch (cause) {
-      setError(String(cause));
-    }
-  };
+
 
   const toggleModule = (key: string, defaultOn: boolean) => {
     const enabled = (settings[key] ?? (defaultOn ? "true" : "false")) === "true";
@@ -427,30 +414,19 @@ export default function App() {
         <div className="page-content">
           {page === "controls" && (
             <>
-              <PageHeading eyebrow="DESKTOP COMMAND CENTRE" title="Quick Controls" subtitle="Your everyday Windows controls in one place." />
-              <div className="control-grid">
-                {quickSettings.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button className="control-card" key={item.id} onClick={() => void openSettings(item.id)}>
-                      <span className="control-icon"><Icon size={20} /></span>
-                      <span className="control-copy"><strong>{item.label}</strong><small>{item.detail}</small></span>
-                      <ExternalArrow />
-                    </button>
-                  );
-                })}
-              </div>
+              <PageHeading eyebrow="DESKTOP COMMAND CENTRE" title="Dynamic Dock" subtitle="Your island, widgets and system controls stay available while the settings window is closed." />
+              <div className="about-hero"><span className="about-logo"><Sparkles size={28} /></span><div><h2>Quick Controls are on the island</h2><p>Expand the island and scroll or swipe through its tabs to reach Wi-Fi, Bluetooth, Sound, Display, Focus and Power shortcuts.</p></div></div>
               <div className="section-heading"><div><h2>Island modules</h2><p>Toggle what appears in the Dynamic Island.</p></div><button className="text-button" onClick={() => setPage("modules")}>Manage modules <ChevronRight size={14} /></button></div>
               <div className="summary-strip">
                 <span className="summary-icon"><Activity size={18} /></span>
-                <div><strong>{enabledCount} modules enabled</strong><small>Modules run independently and can be switched off at any time.</small></div>
+                <div><strong>{enabledCount} modules enabled</strong><small>The island helper continues running in the background from the system tray.</small></div>
                 <button className="secondary-button" onClick={() => setPage("modules")}>Configure</button>
               </div>
-              <div className="note-card"><ShieldCheck size={17} /><span>Enable Volume indicator and Brightness indicator under Modules to show change banners on the island. The Sound and Display shortcuts currently open Windows controls; interactive sliders inside the island are not wired up yet.</span></div>
+              <div className="note-card"><ShieldCheck size={17} /><span>Click a tile inside the island Quick Controls tab to open the matching Windows control page. The settings window can be closed without stopping the island; use Quit from the tray menu to exit fully.</span></div>
             </>
           )}
 
-          {page === "modules" && (
+                    {page === "modules" && (
             <>
               <PageHeading eyebrow="FEATURES" title="Modules" subtitle="Enable or disable individual Dynamic Island integrations." />
               <div className="module-toolbar"><div className="module-count">{enabledCount} of {modules.length} enabled</div><label className="search-box"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search modules" /></label></div>
