@@ -5,6 +5,10 @@
 // a local JSON settings compatibility layer are supplied by Dynamic Dock.
 // Volume/Brightness flyout banners are disabled in favour of Bloom-style quick controls.
 
+#ifndef WH_MOD_VERSION
+#define WH_MOD_VERSION L"1.5.1"
+#endif
+
 #define NOMINMAX
 #ifndef UNICODE
 #define UNICODE
@@ -90,6 +94,12 @@
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
+
+// Windows SDK headers may define "small" as an IDL annotation macro. The
+// upstream source uses "small" as a normal local variable in several places.
+#ifdef small
+#undef small
+#endif
 
 using Microsoft::WRL::ComPtr;
 using namespace std::chrono_literals;
