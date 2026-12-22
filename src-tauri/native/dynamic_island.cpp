@@ -3,7 +3,7 @@
 // Copyright (c) 2026 devcode90. Licensed under MIT. See THIRD_PARTY_NOTICES.md.
 // Standalone port: Windhawk host lifecycle removed; Win32 process lifecycle and
 // a local JSON settings compatibility layer are supplied by Dynamic Dock.
-// Volume/Brightness flyout banners are disabled in favour of Bloom-style quick controls.
+// Volume alerts can use a right-edge overlay anchor; brightness alerts use the configured island.
 
 #ifndef WH_MOD_VERSION
 #define WH_MOD_VERSION L"1.5.1"
