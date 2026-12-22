@@ -7,9 +7,11 @@
 - Upstream licence: MIT
 - Copyright: Copyright (c) 2026 devcode90
 
-The upstream project is used as a feature and implementation reference. Any source code deliberately copied or adapted from it must retain this notice and the full licence text below. When code is ported, update this section with the exact upstream file/commit, the Dynamic Dock files containing adapted portions, and a brief description of the modifications.
+Dynamic Dock incorporates an adapted copy of the upstream `dynamic-island-for-windows.wh.cpp` source at upstream commit `34dc423f8359693bd87b15cda9a3fb8742cb04f8` (v1.5.1). The adapted source is located at `src-tauri/native/dynamic_island.cpp`; the local compatibility layer is `src-tauri/native/standalone_compat.hpp`, and extracted default settings are in `src-tauri/native/standalone_defaults.hpp`.
 
-At the initial documentation commit, no source code from the upstream Windhawk mod has been incorporated into Dynamic Dock. The application is being designed to run independently without Windhawk.
+The port removes Windhawk metadata and its tool-mod launcher, adds a normal Win32 `wWinMain` process entry point, replaces Windhawk settings/storage/logging calls with local JSON and AppData-backed equivalents, and reloads configuration when the settings file changes. The original Windows media, notifications, clipboard, file tray, transfer, weather, Bluetooth, privacy, hardware, lyrics, visualisation and rendering logic remains the implementation basis. Separate volume and brightness flyout banners are disabled in the Dynamic Dock defaults in favour of the Bloom-style quick-control area.
+
+No Windhawk executable, runtime, mod loader, process injection or Windhawk API library is required. The upstream copyright and complete MIT permission notice below apply to the adapted code.
 
 ### MIT licence
 
