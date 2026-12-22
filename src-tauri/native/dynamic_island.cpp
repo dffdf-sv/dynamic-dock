@@ -18249,21 +18249,34 @@ void ToggleQuickControlsTile(int tile) {
             ToggleQuickControlRadio(winrt::Windows::Devices::Radios::RadioKind::Bluetooth);
             return;
         case 2: {
-            const bool enabled = !settings.w11Style;
-            Wh_SetIntValue(L"W11StyleOverride", enabled ? 1 : 0);
-            Wh_SetIntValue(L"NotchStyleOverride", 0);
+            // One control cycles the mutually exclusive island styles:
+            // Pill -> Windows 11 -> Notch -> Pill.
+            bool nextW11 = false;
+            bool nextNotch = false;
+            if (!settings.w11Style && !settings.notchStyle) {
+                nextW11 = true;
+            } else if (settings.w11Style && !IsBottomPosition(settings.position)) {
+                nextNotch = true;
+            }
+            // At bottom positions Notch is unavailable, so Windows 11 cycles back to Pill.
+            Wh_SetIntValue(L"W11StyleOverride", nextW11 ? 1 : 0);
+            Wh_SetIntValue(L"NotchStyleOverride", nextNotch ? 1 : 0);
             LoadSettings();
             break;
         }
         case 3: {
-            if (IsBottomPosition(settings.position)) return;
-            const bool enabled = !settings.notchStyle;
-            Wh_SetIntValue(L"NotchStyleOverride", enabled ? 1 : 0);
-            Wh_SetIntValue(L"W11StyleOverride", 0);
+            const int effective = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
+                ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
+                : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
+            Wh_SetIntValue(L"ExpandOnHoverOverride", effective ? 0 : 1);
             LoadSettings();
             break;
         }
-        case 4: {
+        case 4:
+            Wh_SetIntValue(L"Modules.ShowSeconds", settings.showSeconds ? 0 : 1);
+            LoadSettings();
+            break;
+        default:
             const int effective = Wh_GetIntValue(L"ExpandOnHoverOverride", -1) >= 0
                 ? Wh_GetIntValue(L"ExpandOnHoverOverride", 0)
                 : (Wh_GetIntSetting(L"Behavior.ExpandOnHover") != 0);
@@ -26005,18 +26018,20 @@ class Renderer {
 
         const int wifiState = g_wifiRadioState.load(std::memory_order_relaxed);
         const int bluetoothState = g_bluetoothRadioState.load(std::memory_order_relaxed);
-        const wchar_t* labels[] = {L"Wi-Fi", L"Bluetooth", L"Dock mode", L"Notch mode", L"Expand on hover", L"Clock seconds"};
+        const wchar_t* islandType = settings.notchStyle ? L"Notch"
+                                   : settings.w11Style ? L"Windows 11" : L"Pill";
+        const wchar_t* labels[] = {L"Wi-Fi", L"Bluetooth", L"Island type", L"Expand on hover", L"Clock seconds"};
         const wchar_t* details[] = {
             wifiState < 0 ? L"Tap to switch" : (wifiState ? L"On" : L"Off"),
             bluetoothState < 0 ? L"Tap to switch" : (bluetoothState ? L"On" : L"Off"),
-            settings.w11Style ? L"Enabled" : L"Disabled",
-            settings.notchStyle ? L"Enabled" : L"Disabled",
+            islandType,
             settings.expandOnHover ? L"Enabled" : L"Click to expand",
             settings.showSeconds ? L"Enabled" : L"Disabled"
         };
         const bool active[] = {
-            wifiState == 1, bluetoothState == 1, settings.w11Style,
-            settings.notchStyle, settings.expandOnHover, settings.showSeconds
+            wifiState == 1, bluetoothState == 1,
+            settings.w11Style || settings.notchStyle,
+            settings.expandOnHover, settings.showSeconds
         };
 
         ComPtr<ID2D1SolidColorBrush> tileBrush;
@@ -26037,10 +26052,11 @@ class Renderer {
             boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         }
 
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 5; ++i) {
             const int row = i / 3;
             const int col = i % 3;
-            const float x = left + col * (tileW + gapX);
+            const float pitch = tileW + gapX;
+            const float x = left + col * pitch + (row == 1 ? pitch * 0.5f : 0.0f);
             const float y = top + row * (tileH + gapY);
             const D2D1_RECT_F tile = D2D1::RectF(x, y, x + tileW, y + tileH);
             target_->FillRoundedRectangle(
@@ -35913,11 +35929,15 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         if (row >= 0) {
                             const float tileW = (quickPoint.width - 50.0f) / 3.0f;
                             const float pitch = tileW + 7.0f;
-                            const float relativeX = quickPoint.x - 18.0f;
-                            const int col = static_cast<int>(relativeX / pitch);
-                            if (col >= 0 && col < 3 && relativeX - col * pitch <= tileW) {
-                                ToggleQuickControlsTile(row * 3 + col);
-                                return 0;
+                            float relativeX = quickPoint.x - 18.0f;
+                            if (row == 1) relativeX -= pitch * 0.5f;
+                            if (relativeX >= 0.0f) {
+                                const int col = static_cast<int>(relativeX / pitch);
+                                const int maxCol = row == 0 ? 3 : 2;
+                                if (col >= 0 && col < maxCol && relativeX - col * pitch <= tileW) {
+                                    ToggleQuickControlsTile(row == 0 ? col : 3 + col);
+                                    return 0;
+                                }
                             }
                         }
                     }

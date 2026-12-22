@@ -291,7 +291,7 @@ export default function App() {
   const [micMuteModifiers, setMicMuteModifiers] = useState("ctrl_alt");
   const [micMuteKey, setMicMuteKey] = useState("");
 
-  const notchMode = shape === "notch";
+  const islandTypeLabel = shape === "notch" ? "Notch" : shape === "w11" ? "Windows 11" : "Pill";
   const enabledCount = useMemo(
     () => modules.filter((item) => (settings[item.key] ?? (item.defaultOn ? "true" : "false")) === "true").length,
     [settings],
@@ -532,16 +532,18 @@ export default function App() {
               <div className="form-grid">
                 <label className="field"><span>Screen position</span><select value={position} onChange={(event) => { setPosition(event.target.value); void saveSetting("Appearance.Position", event.target.value); }}><option value="top-center">Top centre</option><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom-center">Bottom centre</option><option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option></select></label>
                 <label className="field checkbox-field island-type-toggle">
-                  <span className="island-type-copy"><strong>Island type</strong><small>{notchMode ? "Notch mode" : "Pill mode"}</small></span>
+                  <span className="island-type-copy"><strong>Island type</strong><small>{islandTypeLabel}</small></span>
                   <button
-                    className={`toggle ${notchMode ? "on" : ""}`}
-                    role="switch"
-                    aria-checked={notchMode}
-                    aria-label="Notch mode"
-                    title={position.startsWith("bottom") ? "Notch mode requires a top screen position" : "Toggle Notch mode"}
-                    disabled={position.startsWith("bottom")}
+                    className={`toggle ${shape !== "default" ? "on" : ""}`}
+                    aria-pressed={shape !== "default"}
+                    aria-label={`Island type: ${islandTypeLabel}. Cycle style`}
+                    title={position.startsWith("bottom") ? "Click to switch between Pill and Windows 11" : "Click to cycle Pill, Windows 11 and Notch"}
                     onClick={() => {
-                      const next = notchMode ? "default" : "notch";
+                      const modes = position.startsWith("bottom")
+                        ? ["default", "w11"]
+                        : ["default", "w11", "notch"];
+                      const current = Math.max(0, modes.indexOf(shape));
+                      const next = modes[(current + 1) % modes.length];
                       setShape(next);
                       void saveSetting("Appearance.ShapeStyle", next);
                     }}
