@@ -34,7 +34,7 @@ jobs:
         shell: bash
         env:
           INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-          SOURCE_REF: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref_name }}
+          SOURCE_REF: ${{ github.sha }}
           TARGET_SHA: ${{ github.sha }}
           IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
         run: |
