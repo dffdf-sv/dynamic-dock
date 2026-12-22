@@ -127,7 +127,8 @@ fn make_icon() -> Vec<u8> {
 }
 
 fn ensure_windows_icon() {
-    let icon_path = Path::new("icons").join("icon.ico");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let icon_path = manifest_dir.join("icons").join("icon.ico");
 
     // Keep a developer-provided icon when one already exists.
     if icon_path.exists() {
