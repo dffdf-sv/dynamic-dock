@@ -92,6 +92,17 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>("obsidian");
   const [position, setPosition] = useState("top-center");
   const [shape, setShape] = useState("default");
+  const [sizeScale, setSizeScale] = useState("1.0");
+  const [pillOpacity, setPillOpacity] = useState(96);
+  const [textScale, setTextScale] = useState(100);
+  const [backdrop, setBackdrop] = useState("none");
+  const [animationStyle, setAnimationStyle] = useState("default");
+  const [animationSpeed, setAnimationSpeed] = useState("normal");
+  const [targetFps, setTargetFps] = useState("auto");
+  const [accentHex, setAccentHex] = useState("#4cc9f0");
+  const [fontFamily, setFontFamily] = useState("");
+  const [clockFormat, setClockFormat] = useState("system");
+  const [showSeconds, setShowSeconds] = useState(false);
 
   const enabledCount = useMemo(
     () => modules.filter((item) => (settings[item.key] ?? (item.defaultOn ? "true" : "false")) === "true").length,
@@ -108,6 +119,17 @@ export default function App() {
       if (stored["Themes.ThemePreset"]) setTheme(stored["Themes.ThemePreset"] as Theme);
       if (stored["Appearance.Position"]) setPosition(stored["Appearance.Position"]);
       if (stored["Appearance.ShapeStyle"]) setShape(stored["Appearance.ShapeStyle"]);
+      if (stored["Appearance.SizeScale"]) setSizeScale(stored["Appearance.SizeScale"]);
+      if (stored["Themes.PillOpacity"]) setPillOpacity(Number(stored["Themes.PillOpacity"]));
+      if (stored["Themes.TextScale"]) setTextScale(Number(stored["Themes.TextScale"]));
+      if (stored["Themes.BackdropMaterial"]) setBackdrop(stored["Themes.BackdropMaterial"]);
+      if (stored["Animations.AnimationStyle"]) setAnimationStyle(stored["Animations.AnimationStyle"]);
+      if (stored["Animations.AnimationSpeed"]) setAnimationSpeed(stored["Animations.AnimationSpeed"]);
+      if (stored["Animations.TargetFPS"]) setTargetFps(stored["Animations.TargetFPS"]);
+      if (stored["Themes.CustomAccentHex"]) setAccentHex(stored["Themes.CustomAccentHex"]);
+      if (stored["Themes.FontFamily"]) setFontFamily(stored["Themes.FontFamily"]);
+      if (stored["Modules.ClockFormat"]) setClockFormat(stored["Modules.ClockFormat"]);
+      setShowSeconds((stored["Modules.ShowSeconds"] ?? "false") === "true");
     }).catch((cause) => setError(String(cause)));
   }, []);
 
@@ -249,10 +271,33 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <div className="section-heading"><div><h2>Island layout</h2><p>Position and shape changes apply when the native helper reloads settings.</p></div></div>
+              <div className="section-heading"><div><h2>Island layout</h2><p>Changes are saved and applied by the native helper.</p></div></div>
               <div className="form-grid">
                 <label className="field"><span>Screen position</span><select value={position} onChange={(event) => { setPosition(event.target.value); void saveSetting("Appearance.Position", event.target.value); }}><option value="top-center">Top centre</option><option value="top-left">Top left</option><option value="top-right">Top right</option><option value="bottom-center">Bottom centre</option><option value="bottom-left">Bottom left</option><option value="bottom-right">Bottom right</option></select></label>
                 <label className="field"><span>Island shape</span><select value={shape} onChange={(event) => { setShape(event.target.value); void saveSetting("Appearance.ShapeStyle", event.target.value); }}><option value="default">Pill</option><option value="notch">macOS Notch</option><option value="w11">Windows 11</option></select></label>
+              </div>
+
+              <div className="section-heading"><div><h2>Size & typography</h2><p>Adjust the island independently from Windows display scaling.</p></div></div>
+              <div className="range-grid">
+                <RangeField label="Island scale" value={Number(sizeScale)} min={0.7} max={1.6} step={0.05} display={`${Math.round(Number(sizeScale) * 100)}%`} onChange={(value) => setSizeScale(String(value))} onCommit={() => void saveSetting("Appearance.SizeScale", sizeScale)} />
+                <RangeField label="Pill opacity" value={pillOpacity} min={35} max={100} step={1} display={`${pillOpacity}%`} onChange={(value) => setPillOpacity(value)} onCommit={() => void saveSetting("Themes.PillOpacity", String(pillOpacity))} />
+                <RangeField label="Text scale" value={textScale} min={70} max={160} step={1} display={`${textScale}%`} onChange={(value) => setTextScale(value)} onCommit={() => void saveSetting("Themes.TextScale", String(textScale))} />
+              </div>
+
+              <div className="section-heading"><div><h2>Material & animation</h2><p>Native Windows blur and spring animation controls.</p></div></div>
+              <div className="form-grid">
+                <label className="field"><span>Backdrop material</span><select value={backdrop} onChange={(event) => { setBackdrop(event.target.value); void saveSetting("Themes.BackdropMaterial", event.target.value); }}><option value="none">Solid</option><option value="blur">Windows blur</option><option value="acrylic">Frosted acrylic</option></select></label>
+                <label className="field"><span>Animation style</span><select value={animationStyle} onChange={(event) => { setAnimationStyle(event.target.value); void saveSetting("Animations.AnimationStyle", event.target.value); }}><option value="default">Default</option><option value="smooth">Smooth</option><option value="bouncy">Bouncy</option><option value="snappy">Snappy</option></select></label>
+                <label className="field"><span>Animation speed</span><select value={animationSpeed} onChange={(event) => { setAnimationSpeed(event.target.value); void saveSetting("Animations.AnimationSpeed", event.target.value); }}><option value="very-slow">Very slow</option><option value="slow">Slow</option><option value="normal">Normal</option><option value="fast">Fast</option><option value="very-fast">Very fast</option><option value="ultra-fast">Ultra fast</option></select></label>
+                <label className="field"><span>Target refresh rate</span><select value={targetFps} onChange={(event) => { setTargetFps(event.target.value); void saveSetting("Animations.TargetFPS", event.target.value); }}><option value="auto">Automatic</option><option value="60">60 Hz</option><option value="90">90 Hz</option><option value="120">120 Hz</option><option value="144">144 Hz</option><option value="165">165 Hz</option><option value="240">240 Hz</option><option value="360">360 Hz</option><option value="500">500 Hz</option></select></label>
+              </div>
+
+              <div className="section-heading"><div><h2>Accent & clock</h2><p>Customise colour, font and time display.</p></div></div>
+              <div className="form-grid accent-grid">
+                <label className="field"><span>Custom accent colour</span><div className="colour-field"><input type="color" value={accentHex} onChange={(event) => setAccentHex(event.target.value)} onBlur={() => { void saveSetting("Themes.AccentColorMode", "custom"); void saveSetting("Themes.CustomAccentHex", accentHex); }} /><input value={accentHex} spellCheck={false} onChange={(event) => setAccentHex(event.target.value)} onBlur={() => { if (/^#[0-9a-fA-F]{6}$/.test(accentHex)) { void saveSetting("Themes.AccentColorMode", "custom"); void saveSetting("Themes.CustomAccentHex", accentHex); } }} /></div></label>
+                <label className="field"><span>Font family</span><input className="text-field" value={fontFamily} onChange={(event) => setFontFamily(event.target.value)} onBlur={() => void saveSetting("Themes.FontFamily", fontFamily)} placeholder="System default" /></label>
+                <label className="field"><span>Clock format</span><select value={clockFormat} onChange={(event) => { setClockFormat(event.target.value); void saveSetting("Modules.ClockFormat", event.target.value); }}><option value="system">Follow Windows</option><option value="12h">12-hour</option><option value="24h">24-hour</option></select></label>
+                <label className="field checkbox-field"><span>Show seconds</span><button className={`toggle ${showSeconds ? "on" : ""}`} role="switch" aria-checked={showSeconds} onClick={() => { const next = !showSeconds; setShowSeconds(next); void saveSetting("Modules.ShowSeconds", next ? "true" : "false"); }}><span /></button></label>
               </div>
             </>
           )}
@@ -288,4 +333,32 @@ function InfoTile({ label, value }: { label: string; value: string }) {
 }
 function ExternalArrow() {
   return <span className="external-arrow"><ChevronRight size={16} /></span>;
+}
+
+
+function RangeField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onChange,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  onChange: (value: number) => void;
+  onCommit: () => void;
+}) {
+  return (
+    <label className="range-field">
+      <span className="range-label"><span>{label}</span><strong>{display}</strong></span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} onPointerUp={onCommit} onBlur={onCommit} />
+    </label>
+  );
 }
