@@ -13,3 +13,6 @@ src-tauri/.tauri/
 .idea/
 .DS_Store
 Thumbs.db
+
+src-tauri/native/build/
+src-tauri/native/dynamic-island-native.exe
