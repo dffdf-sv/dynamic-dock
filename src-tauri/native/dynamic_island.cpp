@@ -20420,9 +20420,11 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
     return rows;
 }
 
-// The "Recent / Clear" header only exists while the box is empty.
+// The Recent/Clear header exists for an empty query; the Actions header is
+// always present while the contextual-action list is open so painting and hit
+// testing use the same row origin.
 inline bool LookupHasHeader(const LookupUiState& ui, const std::vector<LookupRow>& rows) {
-    return !ui.actionsOpen && !rows.empty() && LookupTypedQuery(ui).empty();
+    return ui.actionsOpen || (!rows.empty() && LookupTypedQuery(ui).empty());
 }
 
 inline bool LookupHasRecentRows(const std::vector<LookupRow>& rows) {
@@ -21889,7 +21891,6 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
             return true;
         case VK_TAB:
             if (!ui.actionsOpen) {
-                LookupStatus tabStatus = LookupStatus::Search;
                 const std::vector<LookupRow> base = CurrentLookupBaseRows();
                 if (!base.empty()) {
                     ui.actionParentIndex = ClampInt(ui.selected, 0, static_cast<int>(base.size()) - 1);
@@ -21900,7 +21901,7 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
             } else {
                 ui.actionsOpen = false;
                 ui.selected = ClampInt(ui.actionParentIndex, 0,
-                    std::max(0, static_cast<int>(BuildLookupRows(g_state.lookupRecent, ui).size()) - 1));
+                    std::max(0, static_cast<int>(CurrentLookupBaseRows().size()) - 1));
             }
             TouchLookupPanel();
             g_layoutDirty = true;
