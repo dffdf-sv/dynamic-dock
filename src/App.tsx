@@ -54,8 +54,8 @@ const themeOptions: { id: Theme; label: string; color: string; description: stri
 const modules = [
   { key: "Modules.QuickControls", label: "Quick Controls", description: "Show Wi-Fi, Bluetooth, sound, display, focus and power shortcuts inside the island", icon: SlidersHorizontal, defaultOn: true },
   { key: "Modules.Media", label: "Media player", description: "Album art, playback, seeking and multiple media sources", icon: Music2, defaultOn: true },
-  { key: "Modules.Volume", label: "Volume indicator", description: "Show the volume alert at the right edge of the screen when audio changes", icon: Headphones, defaultOn: true },
-  { key: "Modules.Brightness", label: "Brightness indicator", description: "Show brightness changes using the side-screen level popup", icon: Sun, defaultOn: true },
+  { key: "Modules.Volume", label: "Volume indicator", description: "Keep a draggable volume control mounted along the left edge of the screen", icon: Headphones, defaultOn: true },
+  { key: "Modules.Brightness", label: "Brightness indicator", description: "Keep a draggable brightness control mounted along the right edge of the screen", icon: Sun, defaultOn: true },
   { key: "Modules.Lyrics", label: "Live lyrics", description: "Synchronized lyrics, karaoke and collapsed pill lyrics", icon: Headphones, defaultOn: true },
   { key: "Modules.NotificationBanners", label: "Windows notifications", description: "Show Windows alerts on the island (requires Windows permission)", icon: ShieldCheck, defaultOn: true },
   { key: "Modules.Transfers", label: "Transfers", description: "Supported downloads, uploads and file-copy progress", icon: Download, defaultOn: true },
