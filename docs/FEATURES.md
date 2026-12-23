@@ -63,6 +63,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - File Tray: drag files onto the island, open them, drag them back out and remove individual entries.
 - File Tray stores file references rather than silently moving user files.
 - Optional clipboard history for text, images and files.
+- Quick Lookup indexes file names and containing folders under Desktop, Documents, Downloads, Pictures, Music and Videos; it does not index document contents.
 - Clipboard history off by default; local retention controls and clear-all action.
 - Encrypt clipboard metadata using Windows DPAPI where practical; disclose that image files stored separately need their own protection.
 - Transfer monitoring for supported Windows shell and application sources.
@@ -77,7 +78,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - Optional air-quality view.
 - Hardware monitor: CPU, memory, GPU, disk and network.
 - Bluetooth device list and battery levels.
-- Optional quick lookup for text selected or entered by the user.
+- Quick Lookup: installed-app launch, WinSCP Recent Sites search and launch, local filename search, plus optional text definitions and summaries. WinSCP search reads saved site names only, not stored passwords or connection settings.
 
 ## 8. Customisation
 
