@@ -8824,7 +8824,7 @@ struct VolumeMixerHit {
     }
 };
 struct VolumeMixerHitTargets {
-    VolumeMixerHit hits[10]{};
+    VolumeMixerHit hits[24]{};
     int count = 0;
     void Reset() { count = 0; }
     void Add(D2D1_RECT_F rect,const D2D1_MATRIX_3X2_F& m,VolumeMixerHitKind kind,int index=-1,
@@ -12326,6 +12326,11 @@ POINT ComputeOverlayOrigin(int height, float pillWidth, float* subX) {
 constexpr float kStageContentWidth = 880.0f;   // content px, multiplied by sizeScale
 constexpr float kStageContentHeight = 320.0f;
 
+// Permanently mounted screen-edge controls, measured in device-independent pixels.
+constexpr float kMountedSideControlWidth = 78.0f;
+constexpr float kMountedSideControlHeight = 224.0f;
+constexpr float kMountedSideControlInset = 12.0f;
+
 // Set to false to force a full repaint every frame (useful if you ever see ghosting).
 constexpr bool kUseDirtyRect = true;
 
@@ -12352,80 +12357,42 @@ inline bool UsesFixedStage(const Settings&) {
     return true;
 }
 
-StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH,
-                                bool sideOsd = false, float sideSlideOffset = 0.0f) {
+StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH) {
     StageLayout s;
     const bool flushTop = settings.notchStyle || settings.borderMergedMode;
-    pillW = std::max(pillW, 0.0f);
-
-    if (!UsesFixedStage(settings)) {
-        // Legacy path, identical to what Render() did before.
-        s.height = std::max(1, static_cast<int>(std::ceil(pillH + kRenderPadY * 2.0f)));
-        float subX = 0.0f;
-        s.origin = ComputeOverlayOrigin(s.height, pillW, &subX);
-        s.width = std::max(1, static_cast<int>(std::ceil(pillW + subX + kRenderPadX * 2.0f)));
-        s.pillLeft = kRenderPadX + subX;
-        s.pillTop = flushTop ? 0.0f : kRenderPadY;
-        return s;
-    }
-
     const RECT work = GetAnchorWorkRect();
-    const int workW = work.right - work.left;
-    s.width = static_cast<int>(std::ceil(kStageContentWidth * settings.sizeScale + kRenderPadX * 2.0f));
-    s.height = static_cast<int>(std::ceil(kStageContentHeight * settings.sizeScale + kRenderPadY * 2.0f));
+    const int workW = std::max(1, work.right - work.left);
+    const int workH = std::max(1, work.bottom - work.top);
 
-    // System alerts use compact side OSDs at the configured screen edge. The slide
-    // offset is mirrored so left and right alerts enter from their own screen edges.
-    if (sideOsd) {
-        const bool leftSide = settings.position == Position::TopLeft ||
+    // One transparent surface spans the monitor work area. The island remains
+    // anchored by its normal position, while the volume and brightness controls
+    // are painted into fixed left/right lanes on that same surface.
+    s.origin = POINT{work.left, work.top};
+    s.width = workW;
+    s.height = workH;
+
+    pillW = std::min(std::max(0.0f, pillW), std::max(1.0f, static_cast<float>(workW) - 32.0f));
+    const bool leftPosition = settings.position == Position::TopLeft ||
                               settings.position == Position::BottomLeft;
-        if (leftSide) {
-            s.origin.x = work.left + 16 - static_cast<int>(kRenderPadX);
-            s.pillLeft = kRenderPadX - sideSlideOffset;
-        } else {
-            s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
-            s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW + sideSlideOffset;
-        }
-        s.origin.y = work.top + (work.bottom - work.top - s.height) / 2;
-        s.pillTop = (static_cast<float>(s.height) - pillH) * 0.5f;
+    const bool rightPosition = settings.position == Position::TopRight ||
+                               settings.position == Position::BottomRight;
+    if (leftPosition) {
+        s.pillLeft = 16.0f;
+    } else if (rightPosition) {
+        s.pillLeft = static_cast<float>(workW) - 16.0f - pillW;
     } else {
-        // Horizontal: the stage is anchored, and the pill sits inside it the same way
-        // the old window-per-pill code anchored it on screen.
-        switch (settings.position) {
-            case Position::TopLeft:
-            case Position::BottomLeft:
-                s.origin.x = work.left + 16 - static_cast<int>(kRenderPadX);
-                s.pillLeft = kRenderPadX;
-                break;
-            case Position::TopRight:
-            case Position::BottomRight:
-                s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
-                s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW;
-                break;
-            default:  // centered
-                s.origin.x = work.left + (workW - s.width) / 2;
-                s.pillLeft = (static_cast<float>(s.width) - pillW) * 0.5f;
-                break;
-        }
-        // Vertical. Bottom positions keep the pill's bottom edge fixed, so it grows upward.
-        const int offsetY = ResolveOffsetY(pillH + kRenderPadY * 2.0f);
-        if (IsBottomPosition(settings.position)) {
-            s.origin.y = work.bottom - s.height - 40 + offsetY;
-            s.pillTop = static_cast<float>(s.height) - kRenderPadY - pillH;
-        } else {
-            s.origin.y = (flushTop ? work.top : work.top + 8) + offsetY;
-            s.pillTop = flushTop ? 0.0f : kRenderPadY;
-        }
+        s.pillLeft = (static_cast<float>(workW) - pillW) * 0.5f;
     }
-    s.origin.x += settings.offsetX;
+    s.pillLeft += settings.offsetX;
+
+    const int offsetY = ResolveOffsetY(pillH + kRenderPadY * 2.0f);
+    if (IsBottomPosition(settings.position)) {
+        s.pillTop = static_cast<float>(workH) - 40.0f - kRenderPadY - pillH + offsetY;
+    } else {
+        s.pillTop = (flushTop ? 0.0f : kRenderPadY + 8.0f) + offsetY;
+    }
     return s;
 }
-float SideOsdSlideOffset(const SharedState&, IslandKind, double) {
-    // Keep the side control pinned to its edge position. Sliding the pill itself
-    // made the dock appear to jump when volume / brightness notifications surfaced.
-    return 0.0f;
-}
-
 
 // z-order / owner / backdrop-region upkeep only. Position and size are NOT touched
 // here: UpdateLayeredWindow sets them together with the new pixels, so the window
@@ -17738,15 +17705,8 @@ static void GetNetworkUsage(float& outUpMbps, float& outDownMbps) {
 // Event-driven rather than polled: a 1s poll turned a held volume key into
 // one visible step per second.
 void ApplyVolumeReading(float level, bool muted, bool canSurface) {
+    (void)canSurface;
     const int percent = ClampInt(static_cast<int>(level * 100.0f + 0.5f), 0, 100);
-
-    bool flyoutEnabled = false;
-    {
-        std::lock_guard settingsLock(g_settingsMutex);
-        flyoutEnabled = g_settings.volume;
-    }
-
-    bool surfaced = false;
     {
         std::lock_guard lock(g_stateMutex);
         const bool changed = percent != g_state.system.volumePercent ||
@@ -17754,26 +17714,11 @@ void ApplyVolumeReading(float level, bool muted, bool canSurface) {
         g_state.system.volumePercent = percent;
         g_state.system.volumeMuted = muted;
         g_state.muted = muted;
-
-        if (g_volumeMixerOpen.load(std::memory_order_relaxed)) {
-            g_state.volume.percent = percent;
-            g_state.volume.muted = muted;
-            g_state.volume.deviceName = L"System audio";
-        } else if (canSurface && changed && flyoutEnabled) {
-            const double eventNow = NowSeconds();
-            surfaced = !g_state.volume.active || eventNow >= g_state.volume.expiresAt;
-            if (surfaced) g_state.volume.startedAt = eventNow;
-            g_state.volume.active = true;
-            g_state.volume.percent = percent;
-            g_state.volume.muted = muted;
-            g_state.volume.deviceName = L"System audio";
-            g_state.volume.expiresAt = eventNow + 1.8;
-        }
-    }
-
-    // Only the first step nudges; nudging on every step made the pill bounce.
-    if (surfaced) {
-        TriggerNudge();
+        g_state.volume.percent = percent;
+        g_state.volume.displayPercent = static_cast<float>(percent);
+        g_state.volume.muted = muted;
+        g_state.volume.deviceName = L"System audio";
+        if (changed) g_layoutDirty = true;
     }
 }
 
@@ -18274,13 +18219,7 @@ void UpdateBrightnessSnapshot() {
     // only an actual user change surfaces the temporary side OSD.
     g_state.brightness.percent = level;
     if (changed && CurrentSettings()->brightness) {
-        const double eventNow = NowSeconds();
-        if (!g_state.brightness.active || eventNow >= g_state.brightness.expiresAt) {
-            g_state.brightness.startedAt = eventNow;
-        }
-        g_state.brightness.active = true;
-        g_state.brightness.expiresAt = eventNow + 1.8;
-        TriggerNudge();
+        g_layoutDirty = true;
     }
     g_lastBrightness = level;
     g_brightnessPowerSource = power.ACLineStatus;
@@ -23210,16 +23149,11 @@ class Renderer {
         EnsureTextFormats(settings.sizeScale, settings.fontFamily, settings.textScale);
 
         width = std::max(width, 0.0f);
-        if (UsesFixedStage(settings)) {
-            // A pill can never be bigger than the stage it lives in.
-            width = std::min(width, kStageContentWidth * settings.sizeScale);
-            height = std::min(height, kStageContentHeight * settings.sizeScale);
-        }
-
-        const bool sideOsd = primary.kind == IslandKind::Volume ||
-                              primary.kind == IslandKind::Brightness;
-        const float sideSlide = sideOsd ? SideOsdSlideOffset(state, primary.kind, now) : 0.0f;
-        const StageLayout stage = ComputeStageLayout(settings, width, height, sideOsd, sideSlide);
+        height = std::max(height, 0.0f);
+        const RECT work = GetAnchorWorkRect();
+        width = std::min(width, std::max(1.0f, static_cast<float>(work.right - work.left) - 32.0f));
+        height = std::min(height, std::max(1.0f, static_cast<float>(work.bottom - work.top) - 24.0f));
+        const StageLayout stage = ComputeStageLayout(settings, width, height);
         const int pixelWidth = stage.width;
         const int pixelHeight = stage.height;
 
@@ -23291,6 +23225,26 @@ class Renderer {
         bounds.top = std::max(0, static_cast<int>(std::floor(top - kRenderPadY - 12.0f)));
         bounds.right = std::min(pixelWidth, static_cast<int>(std::ceil(left + extentW + kRenderPadX + 4.0f)));
         bounds.bottom = std::min(pixelHeight, static_cast<int>(std::ceil(top + extentH + kRenderPadY + 12.0f)));
+
+        // The mounted edge controls are part of the persistent paint bounds even
+        // while the island is idle or auto-hidden, so partial repaints keep them
+        // visible and interactive without repainting the entire monitor.
+        const float mountedHeight = std::min(kMountedSideControlHeight,
+            std::max(140.0f, static_cast<float>(pixelHeight) - 24.0f));
+        const float mountedTop = (static_cast<float>(pixelHeight) - mountedHeight) * 0.5f;
+        if (settings.volume && g_endpointVolume.Get()) {
+            bounds.left = std::min(bounds.left, static_cast<int>(kMountedSideControlInset) - 2);
+            bounds.top = std::min(bounds.top, static_cast<int>(std::floor(mountedTop)) - 2);
+            bounds.right = std::max(bounds.right, static_cast<int>(kMountedSideControlInset + kMountedSideControlWidth) + 2);
+            bounds.bottom = std::max(bounds.bottom, static_cast<int>(std::ceil(mountedTop + mountedHeight)) + 2);
+        }
+        if (settings.brightness && g_brightnessInitialized) {
+            const int panelLeft = pixelWidth - static_cast<int>(kMountedSideControlInset + kMountedSideControlWidth);
+            bounds.left = std::min(bounds.left, panelLeft - 2);
+            bounds.top = std::min(bounds.top, static_cast<int>(std::floor(mountedTop)) - 2);
+            bounds.right = std::max(bounds.right, pixelWidth - static_cast<int>(kMountedSideControlInset) + 2);
+            bounds.bottom = std::max(bounds.bottom, static_cast<int>(std::ceil(mountedTop + mountedHeight)) + 2);
+        }
 
         RECT dirty = {0, 0, pixelWidth, pixelHeight};
         if (!fullPaint) {
@@ -23384,6 +23338,10 @@ class Renderer {
                          D2D1::RectF(left, top, left + width, top + height), scale, now);
             }
         }
+
+        // Both controls stay mounted at the physical screen edges. They are
+        // painted independently of the top island's current activity or visibility.
+        DrawMountedSideControls(state, settings, pixelWidth, pixelHeight);
 
         target_->PopAxisAlignedClip();
         hr = target_->EndDraw();
@@ -31947,6 +31905,36 @@ class Renderer {
         DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false);
     }
 
+    void DrawMountedSideControls(const SharedState& state, const Settings& settings,
+                                 int stageWidth, int stageHeight) {
+        const float panelHeight = std::min(kMountedSideControlHeight,
+            std::max(140.0f, static_cast<float>(stageHeight) - 24.0f));
+        const float panelTop = (static_cast<float>(stageHeight) - panelHeight) * 0.5f;
+        const float panelWidth = kMountedSideControlWidth;
+        ID2D1SolidColorBrush* black = AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
+
+        if (settings.volume && g_endpointVolume.Get()) {
+            const D2D1_RECT_F rect = D2D1::RectF(
+                kMountedSideControlInset, panelTop,
+                kMountedSideControlInset + panelWidth, panelTop + panelHeight);
+            if (black) target_->FillRoundedRectangle(
+                D2D1::RoundedRect(rect, 30.0f, 30.0f), black);
+            const bool muted = state.system.volumeMuted || state.system.volumePercent == 0;
+            const wchar_t* glyph = muted ? L"\uE74F"
+                : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
+            DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true);
+        }
+
+        if (settings.brightness && g_brightnessInitialized) {
+            const float panelLeft = static_cast<float>(stageWidth) -
+                                    kMountedSideControlInset - panelWidth;
+            const D2D1_RECT_F rect = D2D1::RectF(
+                panelLeft, panelTop, panelLeft + panelWidth, panelTop + panelHeight);
+            if (black) target_->FillRoundedRectangle(
+                D2D1::RoundedRect(rect, 30.0f, 30.0f), black);
+            DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false);
+        }
+    }
 
     void DrawAlbumArt(const MediaSnapshot& media, D2D1_RECT_F rect, double now, float radius = 9.0f, bool drawBadge = true) {
         ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, false);
@@ -34347,12 +34335,11 @@ std::vector<IslandKind> ChooseActivities(const SharedState& state, const Setting
     if (state.micMute.active && now < state.micMute.expiresAt) {
         activities.push_back(IslandKind::MicMute);
     }
-    if (settings.volume && (g_volumeMixerOpen.load(std::memory_order_relaxed) ||
-                            (state.volume.active && now < state.volume.expiresAt))) {
+    // Volume remains an island activity only for the expanded per-app mixer.
+    // Normal volume and brightness changes update their permanently mounted
+    // left/right sliders instead of spawning temporary OSD cards.
+    if (settings.volume && g_volumeMixerOpen.load(std::memory_order_relaxed)) {
         activities.push_back(IslandKind::Volume);
-    }
-    if (settings.brightness && state.brightness.active && now < state.brightness.expiresAt) {
-        activities.push_back(IslandKind::Brightness);
     }
     if (settings.notificationBanners && state.notification.active && now < state.notification.expiresAt) {
         activities.push_back(IslandKind::Notification);
@@ -36340,8 +36327,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             ScreenToClient(hwnd, &pt);
 
-            // The window is now a big transparent stage, so only the pill itself
-            // is clickable; everything else falls through to the windows below.
+            // The full-monitor overlay is click-through everywhere except the
+            // top island and the explicit slider / mixer hit targets.
+            if (g_volumeMixerHits.Hit(static_cast<float>(pt.x), static_cast<float>(pt.y)).kind !=
+                VolumeMixerHitKind::None) {
+                return HTCLIENT;
+            }
             if (g_pillClientRect.valid) {
                 const PillClientRect& r = g_pillClientRect;
                 if (pt.x < r.left || pt.x > r.right || pt.y < r.top || pt.y > r.bottom) {
@@ -37890,13 +37881,8 @@ DWORD WINAPI RenderThreadProc(void*) {
         // Pill rectangle in screen space, from the same layout Render() uses. The window
         // is a big fixed stage now, so its own rect says nothing about where the pill is.
         const bool flushTopNow = frameSettings->notchStyle || frameSettings->borderMergedMode;
-        const bool hoverSideOsd = primary.kind == IslandKind::Volume ||
-                                  primary.kind == IslandKind::Brightness;
-        const float hoverSideSlide = hoverSideOsd
-            ? SideOsdSlideOffset(snapshot, primary.kind, now) : 0.0f;
         const StageLayout hoverStage =
-            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value,
-                               hoverSideOsd, hoverSideSlide);
+            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value);
         const float hoverTop = hoverStage.pillTop +
             (flushTopNow ? std::max(0.0f, nudgeSpring.value) : nudgeSpring.value);
         RECT pillRect = {
