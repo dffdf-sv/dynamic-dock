@@ -84,6 +84,8 @@
 #include <climits>
 #include <cctype>
 #include <cstdio>
+#include <iomanip>
+#include <sstream>
 #include <cstdlib>
 #include <functional>
 #include <condition_variable>
@@ -20185,6 +20187,55 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
     }
 
     const std::wstring needle = ToLowerCopy(typed);
+    LookupCalcResult calculation;
+    if (TryParseLookupCalculation(typed, &calculation) && rows.size() < cap - 1) {
+        LookupRow row;
+        row.kind = LookupRowKind::Calculator;
+        row.query = typed;
+        row.label = calculation.label;
+        row.detail = calculation.detail;
+        rows.push_back(std::move(row));
+    }
+
+    // Settings panes are addressable directly through their registered ms-settings: URIs.
+    struct SettingShortcut { const wchar_t* terms; const wchar_t* label; const wchar_t* uri; };
+    static const SettingShortcut settingShortcuts[] = {
+        {L"display;brightness;night light;screen", L"Display settings", L"ms-settings:display"},
+        {L"bluetooth", L"Bluetooth settings", L"ms-settings:bluetooth"},
+        {L"wifi;wi-fi;network;internet", L"Network & internet settings", L"ms-settings:network"},
+        {L"sound;volume;audio", L"Sound settings", L"ms-settings:sound"},
+        {L"focus;do not disturb;quiet hours", L"Focus settings", L"ms-settings:quiethours"},
+        {L"notification;notifications", L"Notifications settings", L"ms-settings:notifications"},
+        {L"battery;power;sleep", L"Power & battery settings", L"ms-settings:powersleep"},
+        {L"installed apps;apps;uninstall", L"Installed apps", L"ms-settings:appsfeatures"},
+        {L"storage;disk space", L"Storage settings", L"ms-settings:storagesense"},
+        {L"personalization;wallpaper;theme;colours;colors", L"Personalisation settings", L"ms-settings:personalization"},
+        {L"account;your account;sign in", L"Account settings", L"ms-settings:yourinfo"},
+        {L"windows update;update", L"Windows Update settings", L"ms-settings:windowsupdate"},
+        {L"accessibility;narrator;magnifier", L"Accessibility settings", L"ms-settings:easeofaccess"},
+        {L"printer;printers", L"Printers & scanners settings", L"ms-settings:printers"},
+        {L"camera;microphone;privacy", L"Privacy settings", L"ms-settings:privacy"}
+    };
+    for (const SettingShortcut& setting : settingShortcuts) {
+        const std::wstring terms(setting.terms);
+        bool matches = false;
+        size_t start = 0;
+        while (start < terms.size()) {
+            const size_t end = terms.find(L';', start);
+            const std::wstring token = terms.substr(start, end == std::wstring::npos ? end : end - start);
+            if (token.size() >= 3 && needle.find(token) != std::wstring::npos) { matches = true; break; }
+            start = end == std::wstring::npos ? terms.size() : end + 1;
+        }
+        if (matches && rows.size() < cap - 1) {
+            LookupRow row;
+            row.kind = LookupRowKind::Setting;
+            row.label = setting.label;
+            row.detail = L"Windows settings";
+            row.launchTarget = setting.uri;
+            rows.push_back(std::move(row));
+        }
+    }
+
     std::vector<InstalledLookupApp> matchingApps;
     std::vector<InstalledLookupApp> winscpApps;
     {
@@ -20263,6 +20314,32 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
             row.launchTarget = file.path;
             rows.push_back(std::move(row));
         }
+    }
+
+    // When the query is people/event/mail oriented (or nothing else matched),
+    // offer Windows Search scopes so indexed Outlook and People data can be searched
+    // without reading private mailbox or contact databases ourselves.
+    const bool mailIntent = needle.find(L"email") != std::wstring::npos || needle.find(L"mail") != std::wstring::npos ||
+                            needle.find(L"inbox") != std::wstring::npos;
+    const bool calendarIntent = needle.find(L"calendar") != std::wstring::npos || needle.find(L"event") != std::wstring::npos ||
+                                needle.find(L"meeting") != std::wstring::npos;
+    const bool contactIntent = needle.find(L"contact") != std::wstring::npos || needle.find(L"people") != std::wstring::npos ||
+                               needle.find(L"person") != std::wstring::npos;
+    if (rows.size() <= 2 || mailIntent || calendarIntent || contactIntent) {
+        auto addScope = [&](const wchar_t* label, const wchar_t* kind) {
+            if (rows.size() >= cap) return;
+            LookupRow row;
+            row.kind = LookupRowKind::SearchScope;
+            row.query = typed;
+            row.label = std::wstring(L"Search ") + label + L" for \"" + typed + L"\"";
+            row.detail = L"Windows indexed search";
+            row.launchTarget = std::wstring(L"search-ms:query=") +
+                AsciiToWide(UrlEncodeComponent(typed)) + L"&crumb=kind:" + kind;
+            rows.push_back(std::move(row));
+        };
+        if (mailIntent || (!calendarIntent && !contactIntent)) addScope(L"emails", L"email");
+        if (calendarIntent || (!mailIntent && !contactIntent)) addScope(L"calendar", L"calendar");
+        if (contactIntent || (!mailIntent && !calendarIntent)) addScope(L"contacts", L"contacts");
     }
 
     for (const LookupRecent& r : recents) {
@@ -21144,6 +21221,72 @@ void SubmitLookup(const std::wstring& rawText) {
         return;
     }
 
+    LookupCalcResult calculation;
+    if (TryParseLookupCalculation(query, &calculation) && calculation.matched) {
+        LookupUiState& calcUi = g_lookupUi;
+        calcUi.text = query;
+        calcUi.caret = query.size();
+        calcUi.selectAll = false;
+        calcUi.selected = 0;
+        calcUi.expandedLines = 0;
+        calcUi.actionsOpen = false;
+        const double calcNow = NowSeconds();
+        calcUi.caretResetAt = calcNow;
+        LookupSnapshot calcSnap;
+        calcSnap.active = true;
+        calcSnap.query = query;
+        if (!calculation.liveCurrency || calculation.fromCurrency == calculation.toCurrency) {
+            QuickLookup::Result result;
+            result.title = calculation.liveCurrency
+                ? FormatLookupNumber(calculation.amount) + L" " + calculation.fromCurrency + L" = " +
+                  FormatLookupNumber(calculation.amount) + L" " + calculation.toCurrency
+                : calculation.title;
+            result.subtitle = calculation.liveCurrency ? L"Currency conversion · 1.000000 rate" : calculation.subtitle;
+            result.body = calculation.liveCurrency ? result.title : calculation.body;
+            result.source = calculation.liveCurrency ? L"Identity rate" : L"Calculator";
+            result.sourceUrl.clear();
+            QuickLookup::FillSnapshot(calcSnap, query, true, &result, calcNow);
+            PublishNewLookup(calcSnap, false);
+            return;
+        }
+
+        calcSnap.status = LookupStatus::Loading;
+        calcSnap.title = calculation.label;
+        calcSnap.subtitle = L"Fetching the latest exchange rate…";
+        calcSnap.body = L"Using the latest reference rate from Frankfurter.";
+        calcSnap.expiresAt = calcNow + QuickLookup::kLoadingTimeoutSeconds;
+        const uint64_t id = PublishNewLookup(calcSnap, false);
+        const LookupCalcResult request = calculation;
+        std::thread([id, query, request]() {
+            QuickLookup::Result result;
+            bool found = false;
+            const std::string from(request.fromCurrency.begin(), request.fromCurrency.end());
+            const std::string to(request.toCurrency.begin(), request.toCurrency.end());
+            const std::wstring path = L"/v1/latest?base=" + AsciiToWide(from) + L"&symbols=" + AsciiToWide(to);
+            const HttpResult response = HttpGetEx(L"api.frankfurter.dev", path.c_str(), true, L"DynamicDock/1.0 QuickLookup");
+            SharedJson::Json root;
+            if (response.IsDefinitive() && response.status == 200 &&
+                SharedJson::ParseJson(response.body, &root)) {
+                const SharedJson::Json* rates = root.Get("rates");
+                const double rate = rates ? rates->Num(to, -1.0) : -1.0;
+                if (std::isfinite(rate) && rate > 0.0) {
+                    const double converted = request.amount * rate;
+                    result.title = FormatLookupNumber(request.amount) + L" " + request.fromCurrency +
+                                   L" = " + FormatLookupNumber(converted) + L" " + request.toCurrency;
+                    result.subtitle = L"Live reference rate · " + SharedJson::FromUtf8(root.Str("date"));
+                    result.body = result.title + L"\nRate: 1 " + request.fromCurrency + L" = " +
+                                  FormatLookupNumber(rate) + L" " + request.toCurrency +
+                                  L"\nRates provided by Frankfurter (ECB reference data).";
+                    result.source = L"Frankfurter";
+                    result.sourceUrl = L"https://www.frankfurter.dev/";
+                    found = true;
+                }
+            }
+            QuickLookup::ApplyResult(id, query, found, result);
+        }).detach();
+        return;
+    }
+
     const double now = NowSeconds();
     LookupUiState& ui = g_lookupUi;
     ui.text = query;
@@ -21273,6 +21416,11 @@ void SubmitLookupSelection(HWND hwnd) {
         if (row.kind == LookupRowKind::App) LaunchLookupApp(hwnd, row);
         else if (row.kind == LookupRowKind::AppRecent) LaunchLookupAppRecent(hwnd, row);
         else if (row.kind == LookupRowKind::File) LaunchLookupFile(hwnd, row);
+        else if (row.kind == LookupRowKind::Setting || row.kind == LookupRowKind::SearchScope) {
+            const std::wstring target = row.launchTarget;
+            CloseLookupPanel(hwnd);
+            ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
         else SubmitLookup(row.query);
     } else {
         SubmitLookup(g_lookupUi.text);
@@ -21285,6 +21433,8 @@ void LookupUiEdited() {
     LookupUiState& ui = g_lookupUi;
     const double now = NowSeconds();
     ui.selected = 0;
+    ui.actionsOpen = false;
+    ui.actionSelected = 0;
     ui.selectAll = false;
     ui.caretResetAt = now;
 
@@ -21576,6 +21726,11 @@ bool HandleLookupClick(int x, int y) {
             if (selected.kind == LookupRowKind::App) LaunchLookupApp(g_hwnd, selected);
             else if (selected.kind == LookupRowKind::AppRecent) LaunchLookupAppRecent(g_hwnd, selected);
             else if (selected.kind == LookupRowKind::File) LaunchLookupFile(g_hwnd, selected);
+            else if (selected.kind == LookupRowKind::Setting || selected.kind == LookupRowKind::SearchScope) {
+                const std::wstring target = selected.launchTarget;
+                CloseLookupPanel(g_hwnd);
+                ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
             else SubmitLookup(selected.query);
             return true;
         }
@@ -34339,6 +34494,20 @@ class Renderer {
                 target_->DrawLine(P(c.x - 0.14f * s, c.y + 0.22f * s), P(c.x + 0.05f * s, c.y + 0.22f), brush, stroke * 0.85f, round);
                 break;
             }
+            case 6: {  // calculator
+                const D2D1_RECT_F body = D2D1::RectF(c.x - 0.31f * s, c.y - 0.42f * s,
+                                                      c.x + 0.31f * s, c.y + 0.42f * s);
+                target_->DrawRoundedRectangle(D2D1::RoundedRect(body, 0.07f * s, 0.07f * s),
+                                              brush, stroke, round);
+                target_->DrawLine(P(c.x - 0.18f * s, c.y - 0.17f * s),
+                                  P(c.x + 0.18f * s, c.y - 0.17f * s), brush, stroke * 0.8f, round);
+                for (int row = 0; row < 2; ++row) for (int col = 0; col < 2; ++col) {
+                    const float px = c.x + (col ? 0.12f : -0.12f) * s;
+                    const float py = c.y + (row ? 0.19f : 0.03f) * s;
+                    target_->FillEllipse(D2D1::Ellipse(P(px, py), 0.035f * s, 0.035f * s), brush);
+                }
+                break;
+            }
             case 5: {  // indexed local file
                 const D2D1_RECT_F page = D2D1::RectF(
                     c.x - 0.30f * s, c.y - 0.40f * s,
@@ -34505,7 +34674,8 @@ class Renderer {
             const int glyph = row.kind == LookupRowKind::Typed ? 0
                               : row.kind == LookupRowKind::Clipboard ? 2
                               : row.kind == LookupRowKind::App ? 4
-                              : row.kind == LookupRowKind::File ? 5 : 1;
+                              : row.kind == LookupRowKind::File ? 5
+                              : row.kind == LookupRowKind::Calculator ? 6 : 1;
             ID2D1SolidColorBrush* glyphBrush =
                 (row.kind == LookupRowKind::Recent || row.kind == LookupRowKind::AppRecent)
                     ? mutedBrush_.Get() : accentBrush_.Get();
