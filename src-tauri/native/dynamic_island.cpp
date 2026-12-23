@@ -31783,12 +31783,99 @@ class Renderer {
         mutedBrush_->SetOpacity(0.58f);
     }
 
-    void DrawBrightness(const SharedState& state, D2D1_RECT_F rect) {
-        wchar_t value[32] = {};
-        swprintf_s(value, L"%d%%", state.brightness.percent);
-        DrawLevelBanner(rect, L"\uE706", Loc(L"Brightness"), value,
-                        Clamp(state.brightness.percent / 100.0f, 0.0f, 1.0f), false);
+    void DrawSideLevelOsd(D2D1_RECT_F rect, const wchar_t* glyph, int percent,
+                          bool muted, bool showMixerButton) {
+        const float width = rect.right - rect.left;
+        const float height = rect.bottom - rect.top;
+        if (width < 56.0f || height < 140.0f) return;
+        const float radius = std::min(width * 0.5f, 34.0f);
+        const float cx = (rect.left + rect.right) * 0.5f;
+
+        // The black island surface is supplied by DrawPillSurface. Draw a clean
+        // vertical track and fill from the bottom, matching Windows' edge OSD.
+        const float trackTop = rect.top + 38.0f;
+        const float trackBottom = rect.bottom - 58.0f;
+        const float trackWidth = 8.0f;
+        const D2D1_RECT_F track = D2D1::RectF(
+            cx - trackWidth * 0.5f, trackTop, cx + trackWidth * 0.5f, trackBottom);
+        ComPtr<ID2D1SolidColorBrush> trackBrush, fillBrush;
+        target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f), &trackBrush);
+        target_->CreateSolidColorBrush(
+            D2D1::ColorF(1.0f, 1.0f, 1.0f, muted ? 0.42f : 0.96f), &fillBrush);
+        if (trackBrush) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(track, trackWidth * 0.5f, trackWidth * 0.5f), trackBrush.Get());
+        }
+
+        const float level = Clamp(percent / 100.0f, 0.0f, 1.0f);
+        const float fillTop = trackBottom - (trackBottom - trackTop) * level;
+        const D2D1_RECT_F fill = D2D1::RectF(
+            cx - trackWidth * 0.5f, fillTop, cx + trackWidth * 0.5f, trackBottom);
+        if (fillBrush && level > 0.0f) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(fill, trackWidth * 0.5f, trackWidth * 0.5f), fillBrush.Get());
+        }
+
+        wchar_t value[12] = {};
+        swprintf_s(value, L"%d", percent);
+        if (smallTextFormat_) {
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            mutedBrush_->SetOpacity(0.76f);
+            target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
+                D2D1::RectF(rect.left + 8.0f, rect.top + 9.0f,
+                            rect.right - 8.0f, rect.top + 29.0f),
+                mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+
+        if (iconFormat_) {
+            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            textBrush_->SetOpacity(0.96f);
+            const D2D1_RECT_F iconRect = D2D1::RectF(
+                cx - 16.0f, rect.bottom - 43.0f, cx + 16.0f, rect.bottom - 11.0f);
+            target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(),
+                               iconRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+
+        // Preserve the volume-mixer entry point as a subtle sliders button.
+        if (showMixerButton) {
+            const D2D1_RECT_F button = D2D1::RectF(
+                rect.right - 30.0f, rect.top + 7.0f, rect.right - 6.0f, rect.top + 31.0f);
+            const float by = (button.top + button.bottom) * 0.5f;
+            ComPtr<ID2D1SolidColorBrush> buttonBrush;
+            target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f), &buttonBrush);
+            if (buttonBrush) {
+                target_->FillRoundedRectangle(D2D1::RoundedRect(button, 8.0f, 8.0f),
+                                              buttonBrush.Get());
+            }
+            const float lineLeft = button.left + 6.0f;
+            const float lineRight = button.right - 6.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float y = by + (i - 1) * 5.0f;
+                target_->DrawLine(D2D1::Point2F(lineLeft, y), D2D1::Point2F(lineRight, y),
+                                  textBrush_.Get(), 1.4f, RoundStroke());
+                const float knob = lineLeft + (i == 1 ? 0.68f : (i == 0 ? 0.32f : 0.48f)) *
+                                              (lineRight - lineLeft);
+                target_->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(knob, y), 1.8f, 1.8f), textBrush_.Get());
+            }
+            D2D1_MATRIX_3X2_F transform;
+            target_->GetTransform(&transform);
+            g_frameVolumeMixerHits.Add(button, transform, VolumeMixerHitKind::Button, 0);
+        }
+        textBrush_->SetOpacity(0.90f);
+        mutedBrush_->SetOpacity(0.75f);
     }
+
+    void DrawBrightness(const SharedState& state, D2D1_RECT_F rect) {
+        DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false);
+    }
+
 
     void DrawAlbumArt(const MediaSnapshot& media, D2D1_RECT_F rect, double now, float radius = 9.0f, bool drawBadge = true) {
         ComPtr<ID2D1Geometry> mask = GetShapeGeometry(rect, radius, false);
@@ -32228,15 +32315,14 @@ class Renderer {
     }
 
     void DrawVolume(const SharedState& state,D2D1_RECT_F rect) {
-        if(g_volumeMixerOpen.load(std::memory_order_relaxed)){DrawVolumeMixer(state,rect);return;}
-        const bool muted=state.volume.muted||state.volume.percent==0;
-        wchar_t value[32]={};
-        if(muted) wcscpy_s(value,ARRAYSIZE(value),Loc(L"Muted"));
-        else swprintf_s(value,L"%d%%",state.volume.percent);
-        const std::wstring label=state.volume.deviceName.empty()?std::wstring(Loc(L"Volume")):state.volume.deviceName;
-        const wchar_t* glyph=muted?L"\uE74F":(usingFluentIcons_?L"\uE767":L"\uE993");
-        DrawLevelBanner(rect,glyph,label,value,
-                        Clamp(state.volume.displayPercent/100.0f,0.0f,1.0f),muted,true);
+        if (g_volumeMixerOpen.load(std::memory_order_relaxed)) {
+            DrawVolumeMixer(state, rect);
+            return;
+        }
+        const bool muted = state.volume.muted || state.volume.percent == 0;
+        const wchar_t* glyph = muted ? L"\uE74F" : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
+        DrawSideLevelOsd(rect, glyph, static_cast<int>(state.volume.displayPercent + 0.5f),
+                         muted, true);
     }
 
     void DrawVolumeMixer(const SharedState& state,D2D1_RECT_F rect) {
