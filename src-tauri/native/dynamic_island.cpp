@@ -19560,18 +19560,7 @@ void ScanLookupFileIndex() {
             }
         }
     };
-    addKnownFolder(CSIDL_DESKTOPDIRECTORY);
-    addKnownFolder(CSIDL_PERSONAL);
-    addKnownFolder(CSIDL_MYPICTURES);
-    addKnownFolder(CSIDL_MYMUSIC);
-    addKnownFolder(CSIDL_MYVIDEO);
-    {
-        wchar_t downloads[MAX_PATH] = {};
-        if (SUCCEEDED(SHGetKnownFolderPath(kFolderDownloads, 0, nullptr,
-                                           reinterpret_cast<PWSTR*>(&downloads)))) {
-            // SHGetKnownFolderPath allocates; this branch is intentionally avoided below.
-        }
-    }
+    // Put Downloads first so the cap favours the most common place for files.
     wchar_t* downloads = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(kFolderDownloads, 0, nullptr, &downloads)) && downloads) {
         const std::wstring candidate(downloads);
@@ -19581,6 +19570,11 @@ void ScanLookupFileIndex() {
         }
     }
     CoTaskMemFree(downloads);
+    addKnownFolder(CSIDL_DESKTOPDIRECTORY);
+    addKnownFolder(CSIDL_PERSONAL);
+    addKnownFolder(CSIDL_MYPICTURES);
+    addKnownFolder(CSIDL_MYMUSIC);
+    addKnownFolder(CSIDL_MYVIDEO);
 
     std::deque<LookupScanDirectory> pending;
     for (const std::wstring& root : roots) pending.push_back({root, 0});
@@ -33810,7 +33804,21 @@ class Renderer {
                                       0.05f * s, 0.05f * s),
                     brush);
                 target_->DrawLine(P(c.x - 0.14f * s, c.y + 0.06f * s), P(c.x + 0.14f * s, c.y + 0.06f * s), brush, stroke * 0.85f, round);
-                target_->DrawLine(P(c.x - 0.14f * s, c.y + 0.22f * s), P(c.x + 0.05f * s, c.y + 0.22f * s), brush, stroke * 0.85f, round);
+                target_->DrawLine(P(c.x - 0.14f * s, c.y + 0.22f * s), P(c.x + 0.05f * s, c.y + 0.22f), brush, stroke * 0.85f, round);
+                break;
+            }
+            case 5: {  // indexed local file
+                const D2D1_RECT_F page = D2D1::RectF(
+                    c.x - 0.30f * s, c.y - 0.40f * s,
+                    c.x + 0.18f * s, c.y + 0.40f * s);
+                target_->DrawRoundedRectangle(
+                    D2D1::RoundedRect(page, 0.06f * s, 0.06f * s), brush, stroke, round);
+                target_->DrawLine(P(c.x + 0.02f * s, c.y - 0.40f * s),
+                                  P(c.x + 0.18f * s, c.y - 0.23f * s), brush, stroke, round);
+                target_->DrawLine(P(c.x - 0.18f * s, c.y - 0.02f * s),
+                                  P(c.x + 0.08f * s, c.y - 0.02f * s), brush, stroke * 0.8f, round);
+                target_->DrawLine(P(c.x - 0.18f * s, c.y + 0.18f * s),
+                                  P(c.x + 0.08f * s, c.y + 0.18f), brush, stroke * 0.8f, round);
                 break;
             }
             default: {  // return arrow
