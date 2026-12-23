@@ -12377,8 +12377,8 @@ constexpr float kStageContentWidth = 880.0f;   // content px, multiplied by size
 constexpr float kStageContentHeight = 320.0f;
 
 // Permanently mounted screen-edge controls, measured in device-independent pixels.
-constexpr float kMountedSideControlWidth = 108.0f;
-constexpr float kMountedSideControlHeight = 286.0f;
+constexpr float kMountedSideControlWidth = 88.0f;
+constexpr float kMountedSideControlHeight = 228.0f;
 constexpr float kMountedSideControlInset = 2.0f;
 
 // Set to false to force a full repaint every frame (useful if you ever see ghosting).
@@ -18219,6 +18219,121 @@ int ReadPanelBrightness(bool onAc) {
 
 void UpdateBrightnessSnapshot();
 
+// Modern laptop panels expose brightness through root\\wmi rather than the
+// legacy \\.\\LCD device. Keep this as a fallback so older devices retain
+// their fast IOCTL path, while newer WMI-backed panels remain adjustable.
+bool SetWmiPanelBrightness(int percent) {
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool uninitializeCom = SUCCEEDED(comResult);
+    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) return false;
+
+    Microsoft::WRL::ComPtr<IWbemLocator> locator;
+    Microsoft::WRL::ComPtr<IWbemServices> services;
+    Microsoft::WRL::ComPtr<IEnumWbemClassObject> monitors;
+    Microsoft::WRL::ComPtr<IWbemClassObject> methodsClass;
+    Microsoft::WRL::ComPtr<IWbemClassObject> inputSignature;
+    bool changed = false;
+
+    BSTR nameSpace = SysAllocString(L"ROOT\\WMI");
+    HRESULT hr = nameSpace
+        ? CoCreateInstance(__uuidof(WbemLocator), nullptr, CLSCTX_INPROC_SERVER,
+                           IID_PPV_ARGS(&locator))
+        : E_OUTOFMEMORY;
+    if (SUCCEEDED(hr)) {
+        hr = locator->ConnectServer(nameSpace, nullptr, nullptr, nullptr,
+                                    WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &services);
+    }
+    SysFreeString(nameSpace);
+    if (SUCCEEDED(hr) && services) {
+        CoSetProxyBlanket(services.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                          RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+        BSTR className = SysAllocString(L"WmiMonitorBrightnessMethods");
+        if (className) {
+            hr = services->GetObject(className, 0, nullptr, &methodsClass, nullptr);
+            SysFreeString(className);
+        } else {
+            hr = E_OUTOFMEMORY;
+        }
+    }
+    if (SUCCEEDED(hr) && methodsClass) {
+        hr = methodsClass->GetMethod(L"WmiSetBrightness", 0, &inputSignature, nullptr);
+    }
+    if (SUCCEEDED(hr) && inputSignature) {
+        BSTR language = SysAllocString(L"WQL");
+        BSTR query = SysAllocString(L"SELECT * FROM WmiMonitorBrightnessMethods");
+        if (language && query) {
+            hr = services->ExecQuery(language, query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                nullptr, &monitors);
+        } else {
+            hr = E_OUTOFMEMORY;
+        }
+        SysFreeString(language);
+        SysFreeString(query);
+    }
+    if (SUCCEEDED(hr) && monitors) {
+        CoSetProxyBlanket(monitors.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                          RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+        for (int index = 0; index < 16; ++index) {
+            Microsoft::WRL::ComPtr<IWbemClassObject> monitor;
+            ULONG fetched = 0;
+            hr = monitors->Next(1500, 1, &monitor, &fetched);
+            if (hr != WBEM_S_NO_ERROR || fetched == 0 || !monitor) break;
+
+            VARIANT active;
+            VariantInit(&active);
+            const HRESULT activeHr = monitor->Get(L"Active", 0, &active, nullptr, nullptr);
+            const bool isActive = FAILED(activeHr) || active.vt != VT_BOOL || active.boolVal != VARIANT_FALSE;
+            VariantClear(&active);
+            if (!isActive) continue;
+
+            VARIANT path;
+            VariantInit(&path);
+            const HRESULT pathHr = monitor->Get(L"__PATH", 0, &path, nullptr, nullptr);
+            if (FAILED(pathHr) || path.vt != VT_BSTR || !path.bstrVal) {
+                VariantClear(&path);
+                continue;
+            }
+
+            Microsoft::WRL::ComPtr<IWbemClassObject> input;
+            if (SUCCEEDED(inputSignature->SpawnInstance(0, &input)) && input) {
+                VARIANT timeout;
+                VariantInit(&timeout);
+                timeout.vt = VT_UI4;
+                timeout.ulVal = 0;
+                input->Put(L"Timeout", 0, &timeout, 0);
+                VariantClear(&timeout);
+
+                VARIANT brightness;
+                VariantInit(&brightness);
+                brightness.vt = VT_UI1;
+                brightness.bVal = static_cast<BYTE>(ClampInt(percent, 0, 100));
+                input->Put(L"Brightness", 0, &brightness, 0);
+                VariantClear(&brightness);
+
+                Microsoft::WRL::ComPtr<IWbemClassObject> output;
+                const HRESULT callHr = services->ExecMethod(
+                    path.bstrVal, const_cast<BSTR>(L"WmiSetBrightness"), 0, nullptr,
+                    input.Get(), &output, nullptr);
+                if (SUCCEEDED(callHr) && output) {
+                    VARIANT returnValue;
+                    VariantInit(&returnValue);
+                    const HRESULT valueHr = output->Get(L"ReturnValue", 0, &returnValue, nullptr, nullptr);
+                    changed = SUCCEEDED(valueHr) &&
+                        ((returnValue.vt == VT_I4 && returnValue.lVal == 0) ||
+                         (returnValue.vt == VT_UI4 && returnValue.ulVal == 0));
+                    VariantClear(&returnValue);
+                }
+            }
+            VariantClear(&path);
+            if (changed) break;
+        }
+    }
+
+    if (uninitializeCom) CoUninitialize();
+    return changed;
+}
+
 void SetPanelBrightness(int percent) {
     constexpr DWORD kIoctlQueryDisplayBrightness = 0x230498;
     constexpr DWORD kIoctlSetDisplayBrightness = 0x23049C;
@@ -18228,32 +18343,57 @@ void SetPanelBrightness(int percent) {
         UCHAR dcBrightness;
     };
 
+    bool legacySet = false;
     HANDLE lcd = CreateFileW(L"\\\\.\\LCD", GENERIC_READ | GENERIC_WRITE,
                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (lcd == INVALID_HANDLE_VALUE) return;
+    if (lcd != INVALID_HANDLE_VALUE) {
+        DisplayBrightness db{};
+        DWORD returned = 0;
+        const bool queried = DeviceIoControl(lcd, kIoctlQueryDisplayBrightness, nullptr, 0,
+                                             &db, sizeof(db), &returned, nullptr) &&
+                             returned >= sizeof(db);
+        if (queried) {
+            SYSTEM_POWER_STATUS power{};
+            GetSystemPowerStatus(&power);
+            const UCHAR level = static_cast<UCHAR>(ClampInt(percent, 0, 100));
+            if (power.ACLineStatus != 0) {
+                db.acBrightness = level;
+                db.policy = static_cast<UCHAR>(db.policy | 1);
+            } else {
+                db.dcBrightness = level;
+                db.policy = static_cast<UCHAR>(db.policy | 2);
+            }
+            returned = 0;
+            legacySet = DeviceIoControl(lcd, kIoctlSetDisplayBrightness, &db, sizeof(db),
+                                        nullptr, 0, &returned, nullptr) != FALSE;
+        }
+        CloseHandle(lcd);
+    }
 
-    DisplayBrightness db{};
-    DWORD returned = 0;
-    const bool queried = DeviceIoControl(lcd, kIoctlQueryDisplayBrightness, nullptr, 0,
-                                         &db, sizeof(db), &returned, nullptr) &&
-                         returned >= sizeof(db);
-    if (queried) {
+    if (legacySet) {
+        UpdateBrightnessSnapshot();
+        return;
+    }
+
+    if (SetWmiPanelBrightness(percent)) {
         SYSTEM_POWER_STATUS power{};
         GetSystemPowerStatus(&power);
-        const UCHAR level = static_cast<UCHAR>(ClampInt(percent, 0, 100));
-        if (power.ACLineStatus != 0) {
-            db.acBrightness = level;
-            db.policy = static_cast<UCHAR>(db.policy | 1);
-        } else {
-            db.dcBrightness = level;
-            db.policy = static_cast<UCHAR>(db.policy | 2);
+        {
+            std::lock_guard lock(g_stateMutex);
+            g_state.brightness.percent = ClampInt(percent, 0, 100);
         }
-        returned = 0;
-        DeviceIoControl(lcd, kIoctlSetDisplayBrightness, &db, sizeof(db),
-                        nullptr, 0, &returned, nullptr);
+        g_lastBrightness = ClampInt(percent, 0, 100);
+        g_brightnessPowerSource = power.ACLineStatus;
+        g_brightnessInitialized = true;
+        WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+        g_layoutDirty = true;
+    } else {
+        static bool s_loggedWmiFailure = false;
+        if (!s_loggedWmiFailure) {
+            s_loggedWmiFailure = true;
+            Wh_Log(L"Brightness: neither the LCD IOCTL nor WMI could set panel brightness.");
+        }
     }
-    CloseHandle(lcd);
-    if (queried) UpdateBrightnessSnapshot();
 }
 
 void UpdateBrightnessSnapshot() {
@@ -32303,9 +32443,9 @@ class Renderer {
 
         // Draw a clean vertical track and fill from the bottom, matching the
         // Windows edge OSD while keeping the new bezel-mounted housing understated.
-        const float trackTop = rect.top + 63.0f;
-        const float trackBottom = rect.bottom - 84.0f;
-        const float trackWidth = 10.0f;
+        const float trackTop = rect.top + 48.0f;
+        const float trackBottom = rect.bottom - 64.0f;
+        const float trackWidth = 13.0f;
         const D2D1_RECT_F track = D2D1::RectF(
             cx - trackWidth * 0.5f, trackTop, cx + trackWidth * 0.5f, trackBottom);
         ComPtr<ID2D1SolidColorBrush> trackBrush, fillBrush;
@@ -32330,7 +32470,7 @@ class Renderer {
         // Capture presses across the whole centre lane, not just the 8px painted
         // track. This makes the side OSD feel like a draggable Windows slider.
         const D2D1_RECT_F sliderHit = D2D1::RectF(
-            cx - 30.0f, trackTop - 12.0f, cx + 30.0f, trackBottom + 12.0f);
+            cx - 34.0f, trackTop - 14.0f, cx + 34.0f, trackBottom + 14.0f);
         if (interactive) {
             D2D1_MATRIX_3X2_F sliderTransform;
             target_->GetTransform(&sliderTransform);
@@ -32344,26 +32484,31 @@ class Renderer {
         wchar_t value[12] = {};
         swprintf_s(value, L"%d", percent);
         if (smallTextFormat_) {
+            const float previousFontSize = smallTextFormat_->GetFontSize();
+            smallTextFormat_->SetFontSize(std::max(previousFontSize, 14.0f));
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            mutedBrush_->SetOpacity(0.76f);
-            mutedBrush_->SetOpacity(0.76f * opacity);
+            mutedBrush_->SetOpacity(0.82f * opacity);
             target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
-                D2D1::RectF(rect.left + 8.0f, rect.top + 9.0f,
-                            rect.right - 8.0f, rect.top + 29.0f),
+                D2D1::RectF(rect.left + 6.0f, rect.top + 5.0f,
+                            rect.right - 6.0f, rect.top + 29.0f),
                 mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetFontSize(previousFontSize);
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
         if (iconFormat_) {
+            const float previousFontSize = iconFormat_->GetFontSize();
+            iconFormat_->SetFontSize(std::max(previousFontSize, 29.0f));
             iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            textBrush_->SetOpacity(0.96f * opacity);
+            textBrush_->SetOpacity(0.98f * opacity);
             const D2D1_RECT_F iconRect = D2D1::RectF(
-                cx - 18.0f, rect.bottom - 48.0f, cx + 18.0f, rect.bottom - 12.0f);
+                cx - 21.0f, rect.bottom - 45.0f, cx + 21.0f, rect.bottom - 7.0f);
             target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(),
                                iconRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            iconFormat_->SetFontSize(previousFontSize);
             iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
@@ -32371,7 +32516,7 @@ class Renderer {
         // Preserve the volume-mixer entry point as a subtle sliders button.
         if (showMixerButton && interactive) {
             const D2D1_RECT_F button = D2D1::RectF(
-                rect.right - 30.0f, rect.top + 7.0f, rect.right - 6.0f, rect.top + 31.0f);
+                rect.right - 25.0f, rect.top + 7.0f, rect.right - 6.0f, rect.top + 26.0f);
             const float by = (button.top + button.bottom) * 0.5f;
             ComPtr<ID2D1SolidColorBrush> buttonBrush;
             target_->CreateSolidColorBrush(
@@ -32404,9 +32549,9 @@ class Renderer {
     }
 
     void DrawMountedSideControlSurface(D2D1_RECT_F rect, bool attachedLeft, float opacity) {
-        const float radius = 25.0f;
+        const float radius = 18.0f;
         ID2D1SolidColorBrush* black =
-            AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, opacity));
+            AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.86f * opacity));
         if (!black) return;
 
         // The outside edge is squared into the display bezel; only the inside
@@ -32459,7 +32604,7 @@ class Renderer {
             const wchar_t* glyph = muted ? L"\uE74F"
                 : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
             DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true,
-                             volumeOpacity, volumeOpacity >= 0.98f);
+                             volumeOpacity, volumeOpacity >= 0.12f);
         }
 
         const float brightnessOpacity = settings.brightness && g_brightnessInitialized
@@ -32474,7 +32619,7 @@ class Renderer {
                 panelRight - panelWidth, panelTop, panelRight, panelTop + panelHeight);
             DrawMountedSideControlSurface(rect, false, brightnessOpacity);
             DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false,
-                             brightnessOpacity, brightnessOpacity >= 0.98f);
+                             brightnessOpacity, brightnessOpacity >= 0.12f);
         }
     }
 
