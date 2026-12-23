@@ -8607,7 +8607,7 @@ namespace LookupLayout {
     constexpr float kRowH = 32.0f;
     constexpr float kRowGap = 3.0f;
     constexpr float kStatusH = 34.0f;    // one-line state plus the optional search action
-    constexpr int kMaxRows = 8;
+    constexpr int kMaxRows = 14;
     constexpr double kCaretPeriod = 1.0;
     constexpr double kCaretOn = 0.55;
 
@@ -8819,7 +8819,7 @@ struct VolumeMixerSession {
 };
 enum class VolumeMixerHitKind : int {
     None = 0, Button = 1, MasterSlider = 2, AppSlider = 3, ScrollThumb = 4,
-    SideVolumeSlider = 5, SideBrightnessSlider = 6
+    SideVolumeSlider = 5, SideBrightnessSlider = 6, MuteButton = 7
 };
 struct VolumeMixerHit {
     float left = 0, top = 0, right = 0, bottom = 0;
@@ -18709,6 +18709,28 @@ void UpdateVolumeMixerSlider(int index,int clientX) {
     auto& session=g_volumeMixerSessions[static_cast<size_t>(index)];
     if(session.volume&&SUCCEEDED(session.volume->SetMasterVolume(percent/100.0f,&GUID_NULL))){
         session.level=percent/100.0f; g_layoutDirty=true;
+    }
+}
+
+void ToggleVolumeMixerMute(int index) {
+    if (index < 0) {
+        if (!g_endpointVolume) return;
+        float level = 0.0f;
+        BOOL muted = FALSE;
+        if (FAILED(g_endpointVolume->GetMasterVolumeLevelScalar(&level)) ||
+            FAILED(g_endpointVolume->GetMute(&muted))) return;
+        const BOOL next = muted ? FALSE : TRUE;
+        if (SUCCEEDED(g_endpointVolume->SetMute(next, &GUID_NULL)))
+            ApplyVolumeReading(level, next != FALSE, true);
+        return;
+    }
+    if (index >= static_cast<int>(g_volumeMixerSessions.size())) return;
+    auto& session = g_volumeMixerSessions[static_cast<size_t>(index)];
+    if (!session.volume) return;
+    const BOOL next = session.muted ? FALSE : TRUE;
+    if (SUCCEEDED(session.volume->SetMute(next, &GUID_NULL))) {
+        session.muted = next != FALSE;
+        g_layoutDirty = true;
     }
 }
 
@@ -34099,8 +34121,22 @@ class Renderer {
                             VolumeMixerHitKind kind,bool isMuted){
             const D2D1_RECT_F row=D2D1::RectF(left,y,right,y+36.0f);
             DrawCard(row,8.0f,false);
-            const D2D1_RECT_F nameRect=D2D1::RectF(row.left+10.0f,y+3.0f,row.right-52.0f,y+17.0f);
-            const D2D1_RECT_F valueRect=D2D1::RectF(row.right-50.0f,y+3.0f,row.right-10.0f,y+17.0f);
+            const D2D1_RECT_F muteButton=D2D1::RectF(row.right-31.0f,y+4.0f,row.right-5.0f,y+30.0f);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(muteButton,7.0f,7.0f),
+                                          isMuted ? accentBrush_.Get() : raisedStrongBrush_.Get());
+            if (smallTextFormat_) {
+                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                const wchar_t* muteGlyph = isMuted ? L"×" : L"♪";
+                target_->DrawTextW(muteGlyph, 1, smallTextFormat_.Get(), muteButton,
+                                   isMuted ? textBrush_.Get() : mutedBrush_.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+            g_frameVolumeMixerHits.Add(muteButton, transform, VolumeMixerHitKind::MuteButton, index);
+            const D2D1_RECT_F nameRect=D2D1::RectF(row.left+10.0f,y+3.0f,row.right-88.0f,y+17.0f);
+            const D2D1_RECT_F valueRect=D2D1::RectF(row.right-86.0f,y+3.0f,row.right-38.0f,y+17.0f);
             mutedBrush_->SetOpacity(0.72f);
             target_->DrawTextW(name.c_str(),static_cast<UINT32>(name.size()),smallTextFormat_.Get(),
                                nameRect,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -34126,7 +34162,7 @@ class Renderer {
                                       2.5f, 2.5f), activeTrack.Get());
             }
             DrawSliderGrip(D2D1::Point2F(fillRight, (track.top + track.bottom) * 0.5f), 6.5f);
-            const D2D1_RECT_F hit=D2D1::RectF(row.left+2.0f,y+15.0f,row.right-2.0f,y+36.0f);
+            const D2D1_RECT_F hit=D2D1::RectF(row.left+2.0f,y+15.0f,row.right-36.0f,y+36.0f);
             g_frameVolumeMixerHits.Add(hit,transform,kind,index,track.left,track.right);
         };
         drawSlider(L"System output",state.system.volumePercent,rect.top+43.0f,-1,
@@ -38416,7 +38452,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     UpdateSideOsdSlider(yPos);
                     return 0;
                 }
-                if(mixerHit.kind==VolumeMixerHitKind::Button){
+                if(mixerHit.kind==VolumeMixerHitKind::Button ||
+                   mixerHit.kind==VolumeMixerHitKind::MuteButton){
                     g_volumeMixerButtonPressed=true;
                     s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd); return 0;
                 }
@@ -38763,6 +38800,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     const bool captured=GetCapture()==hwnd;
                     if(captured)ReleaseCapture();
                     const VolumeMixerHit clicked=g_volumeMixerHits.Hit(GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam));
+                    if(captured && clicked.kind == VolumeMixerHitKind::MuteButton) {
+                        ToggleVolumeMixerMute(clicked.index);
+                        g_layoutDirty = true;
+                        return 0;
+                    }
                     if(captured&&clicked.kind==VolumeMixerHitKind::Button){
                         if(clicked.index==0){
                             g_volumeMixerFirst=0;
