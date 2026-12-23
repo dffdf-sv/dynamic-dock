@@ -34148,7 +34148,7 @@ class Renderer {
             target_->DrawTextW(value,static_cast<UINT32>(wcslen(value)),smallTextFormat_.Get(),
                                valueRect,textBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            const D2D1_RECT_F track=D2D1::RectF(row.left+10.0f,y+23.0f,row.right-10.0f,y+28.0f);
+            const D2D1_RECT_F track=D2D1::RectF(row.left+10.0f,y+23.0f,row.right-38.0f,y+28.0f);
             ComPtr<ID2D1SolidColorBrush> darkTrack, activeTrack;
             target_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f), &darkTrack);
             target_->CreateSolidColorBrush(WithAlpha(material_.accent, 0.98f), &activeTrack);
