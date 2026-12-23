@@ -31,6 +31,7 @@ target_link_libraries(dynamic-island-native PRIVATE
     gdi32
     user32
     shell32
+    shlwapi
     runtimeobject
     windowscodecs
     setupapi
