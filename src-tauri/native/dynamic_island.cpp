@@ -18265,6 +18265,8 @@ int ReadWmiPanelBrightness() {
             SysFreeString(query);
         }
         if (SUCCEEDED(hr) && rows) {
+            CoSetProxyBlanket(rows.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                              RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
             Microsoft::WRL::ComPtr<IWbemClassObject> monitor;
             ULONG fetched = 0;
             if (rows->Next(1800, 1, &monitor, &fetched) == WBEM_S_NO_ERROR &&
@@ -18470,6 +18472,10 @@ void QueueWmiPanelBrightness(int percent) {
                         s_loggedWmiFailure = true;
                         Wh_Log(L"Brightness: neither the LCD IOCTL nor WMI could set panel brightness.");
                     }
+                } else {
+                    int expectedPercent = requested;
+                    g_brightnessPendingPercent.compare_exchange_strong(
+                        expectedPercent, -1, std::memory_order_acq_rel);
                 }
                 if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_NEW_EVENT, 0, 0);
             }
