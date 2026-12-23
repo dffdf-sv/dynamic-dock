@@ -8604,7 +8604,7 @@ namespace LookupLayout {
     constexpr float kRowH = 32.0f;
     constexpr float kRowGap = 3.0f;
     constexpr float kStatusH = 30.0f;    // one-line states under the box
-    constexpr int kMaxRows = 4;
+    constexpr int kMaxRows = 8;
     constexpr double kCaretPeriod = 1.0;
     constexpr double kCaretOn = 0.55;
 
@@ -19250,7 +19250,7 @@ void CaptureClipboard(HWND hwnd) {
 // ── Quick Lookup panel: rows + hit testing ───────────────────────────────────
 // Shared by the renderer (what to draw) and the window procedure (what a click or
 // Enter means) so the two can never disagree about which row is which.
-enum class LookupRowKind { Typed, Clipboard, Recent, App };
+enum class LookupRowKind { Typed, Clipboard, Recent, App, AppRecent, File };
 
 struct LookupRow {
     LookupRowKind kind = LookupRowKind::Recent;
@@ -19258,16 +19258,71 @@ struct LookupRow {
     std::wstring label;
     std::wstring detail;
     std::wstring launchTarget;
+    std::wstring appExecutablePath;
+    std::wstring appParsingName;
 };
 
 struct InstalledLookupApp {
     std::wstring name;
     std::wstring launchTarget;
+    std::wstring executablePath;
+};
+
+struct IndexedLookupFile {
+    std::wstring name;
+    std::wstring path;
+    std::wstring parent;
 };
 
 std::mutex g_installedLookupAppsMutex;
 std::vector<InstalledLookupApp> g_installedLookupApps;
 std::atomic<bool> g_installedLookupAppsLoaded{false};
+
+std::mutex g_winScpRecentMutex;
+std::vector<std::wstring> g_winScpRecentSites;
+std::atomic<bool> g_winScpRecentLoaded{false};
+
+std::mutex g_lookupFileIndexMutex;
+std::vector<IndexedLookupFile> g_lookupFileIndex;
+std::atomic<bool> g_lookupFileIndexStarted{false};
+std::atomic<bool> g_lookupFileIndexReady{false};
+
+std::wstring LookupExecutablePathFromItem(PIDLIST_ABSOLUTE itemIdList) {
+    if (!itemIdList) return {};
+    PWSTR fileSystemPath = nullptr;
+    if (FAILED(SHGetNameFromIDList(itemIdList, SIGDN_FILESYSPATH, &fileSystemPath)) ||
+        !fileSystemPath) {
+        return {};
+    }
+
+    std::wstring path = fileSystemPath;
+    CoTaskMemFree(fileSystemPath);
+    const std::wstring lower = ToLowerCopy(path);
+    if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, L".lnk") == 0) {
+        ComPtr<IShellLinkW> link;
+        if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&link))) || !link) {
+            return {};
+        }
+        ComPtr<IPersistFile> persist;
+        if (FAILED(link.As(&persist)) || !persist ||
+            FAILED(persist->Load(path.c_str(), STGM_READ))) {
+            return {};
+        }
+        wchar_t target[MAX_PATH * 4] = {};
+        WIN32_FIND_DATAW data{};
+        if (FAILED(link->GetPath(target, static_cast<int>(std::size(target)), &data,
+                                 SLGP_RAWPATH)) || !target[0]) {
+            return {};
+        }
+        path = target;
+    }
+    const std::wstring targetLower = ToLowerCopy(path);
+    if (targetLower.size() < 4 || targetLower.compare(targetLower.size() - 4, 4, L".exe") != 0) {
+        return {};
+    }
+    return path;
+}
 
 std::wstring LookupShellNameToWide(const STRRET& value, PCUITEMID_CHILD child) {
     if (value.uType == STRRET_WSTR) {
@@ -19327,6 +19382,7 @@ void RefreshInstalledLookupApps() {
             PIDLIST_ABSOLUTE absolutePidl = ILCombine(folderPidl, child);
             PWSTR parsingName = nullptr;
             std::wstring launchTarget;
+            std::wstring executablePath;
             if (absolutePidl &&
                 SUCCEEDED(SHGetNameFromIDList(absolutePidl, SIGDN_DESKTOPABSOLUTEPARSING,
                                               &parsingName)) &&
@@ -19334,14 +19390,18 @@ void RefreshInstalledLookupApps() {
                 launchTarget = parsingName;
                 CoTaskMemFree(parsingName);
             }
-            if (absolutePidl) ILFree(absolutePidl);
+            if (absolutePidl) {
+                executablePath = LookupExecutablePathFromItem(absolutePidl);
+                ILFree(absolutePidl);
+            }
             ILFree(child);
             child = nullptr;
 
             if (name.empty() || launchTarget.empty()) continue;
             const std::wstring lower = ToLowerCopy(name);
             if (lower == L"uninstall" || lower == L"help" || lower == L"readme") continue;
-            found.push_back({std::move(name), std::move(launchTarget)});
+            found.push_back({std::move(name), std::move(launchTarget),
+                             std::move(executablePath)});
         }
         std::sort(found.begin(), found.end(), [](const InstalledLookupApp& a,
                                                  const InstalledLookupApp& b) {
@@ -19359,6 +19419,254 @@ void RefreshInstalledLookupApps() {
     if (folderPidl) ILFree(folderPidl);
     if (uninitializeCom) CoUninitialize();
     g_installedLookupAppsLoaded.store(true, std::memory_order_release);
+}
+
+// WinSCP's "Recent Sites" category is a custom Jump List category. Windows'
+// documented IApplicationDocumentLists API only exposes the automatic Recent /
+// Frequent categories, so read the small, non-secret JumpList name list that
+// WinSCP itself persists. Never read session passwords or connection settings.
+std::vector<std::wstring> ParseWinScpCommaText(const std::wstring& text) {
+    std::vector<std::wstring> values;
+    std::wstring current;
+    bool quoted = false;
+    bool wasQuoted = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t ch = text[i];
+        if (ch == L'"') {
+            if (quoted && i + 1 < text.size() && text[i + 1] == L'"') {
+                current.push_back(L'"');
+                ++i;
+            } else {
+                quoted = !quoted;
+                wasQuoted = true;
+            }
+        } else if (ch == L',' && !quoted) {
+            while (!current.empty() && !wasQuoted && iswspace(current.front())) current.erase(current.begin());
+            while (!current.empty() && !wasQuoted && iswspace(current.back())) current.pop_back();
+            if (!current.empty()) values.push_back(std::move(current));
+            current.clear();
+            wasQuoted = false;
+        } else {
+            current.push_back(ch);
+        }
+    }
+    while (!current.empty() && !wasQuoted && iswspace(current.front())) current.erase(current.begin());
+    while (!current.empty() && !wasQuoted && iswspace(current.back())) current.pop_back();
+    if (!current.empty()) values.push_back(std::move(current));
+
+    std::vector<std::wstring> unique;
+    for (const std::wstring& value : values) {
+        if (value.empty()) continue;
+        bool duplicate = false;
+        for (const std::wstring& old : unique) {
+            if (_wcsicmp(old.c_str(), value.c_str()) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) unique.push_back(value);
+        if (unique.size() >= 30) break;
+    }
+    return unique;
+}
+
+std::wstring ReadWinScpJumpListFromRegistry() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"SOFTWARE\\Martin Prikryl\\WinSCP 2\\Configuration",
+                      0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return {};
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    LONG status = RegQueryValueExW(key, L"JumpList", nullptr, &type, nullptr, &bytes);
+    if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) ||
+        bytes < sizeof(wchar_t) || bytes > 64 * 1024) {
+        RegCloseKey(key);
+        return {};
+    }
+    std::vector<wchar_t> buffer(bytes / sizeof(wchar_t) + 1, L'\0');
+    status = RegQueryValueExW(key, L"JumpList", nullptr, &type,
+                              reinterpret_cast<BYTE*>(buffer.data()), &bytes);
+    RegCloseKey(key);
+    if (status != ERROR_SUCCESS) return {};
+    return std::wstring(buffer.data());
+}
+
+std::wstring ReadWinScpJumpListFromIni(const std::wstring& executablePath) {
+    std::vector<std::wstring> candidates;
+    if (!executablePath.empty()) {
+        const size_t slash = executablePath.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) {
+            candidates.push_back(executablePath.substr(0, slash + 1) + L"WinSCP.ini");
+        }
+    }
+    wchar_t appData[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, appData)) &&
+        appData[0]) {
+        candidates.push_back(std::wstring(appData) + L"\\WinSCP.ini");
+    }
+
+    for (const std::wstring& candidate : candidates) {
+        if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        wchar_t value[8192] = {};
+        const DWORD length = GetPrivateProfileStringW(
+            L"Configuration", L"JumpList", L"", value,
+            static_cast<DWORD>(std::size(value)), candidate.c_str());
+        if (length > 0) return std::wstring(value, length);
+    }
+    return {};
+}
+
+void RefreshWinScpRecentSites(const std::wstring& executablePath) {
+    if (g_winScpRecentLoaded.load(std::memory_order_acquire)) return;
+    std::wstring value = ReadWinScpJumpListFromRegistry();
+    if (value.empty()) value = ReadWinScpJumpListFromIni(executablePath);
+    std::vector<std::wstring> sites = ParseWinScpCommaText(value);
+    {
+        std::lock_guard<std::mutex> lock(g_winScpRecentMutex);
+        g_winScpRecentSites = std::move(sites);
+    }
+    g_winScpRecentLoaded.store(true, std::memory_order_release);
+}
+
+bool LookupSkipIndexedDirectory(const std::wstring& name) {
+    static const wchar_t* skipped[] = {
+        L".git", L".cache", L"node_modules", L"appdata", L"windows",
+        L"program files", L"program files (x86)", L"$recycle.bin",
+        L"system volume information", L"temp", L"tmp", L"packages",
+        L"__pycache__", L"venv", L".venv"
+    };
+    for (const wchar_t* item : skipped) {
+        if (_wcsicmp(name.c_str(), item) == 0) return true;
+    }
+    return false;
+}
+
+struct LookupScanDirectory {
+    std::wstring path;
+    int depth = 0;
+};
+
+void ScanLookupFileIndex() {
+    std::vector<std::wstring> roots;
+    auto addKnownFolder = [&roots](int csidl) {
+        wchar_t path[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, path)) &&
+            path[0] && wcsncmp(path, L"\\\\", 2) != 0) {
+            const std::wstring candidate(path);
+            if (std::find(roots.begin(), roots.end(), candidate) == roots.end()) {
+                roots.push_back(candidate);
+            }
+        }
+    };
+    addKnownFolder(CSIDL_DESKTOPDIRECTORY);
+    addKnownFolder(CSIDL_PERSONAL);
+    addKnownFolder(CSIDL_MYPICTURES);
+    addKnownFolder(CSIDL_MYMUSIC);
+    addKnownFolder(CSIDL_MYVIDEO);
+    {
+        wchar_t downloads[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetKnownFolderPath(kFolderDownloads, 0, nullptr,
+                                           reinterpret_cast<PWSTR*>(&downloads)))) {
+            // SHGetKnownFolderPath allocates; this branch is intentionally avoided below.
+        }
+    }
+    wchar_t* downloads = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(kFolderDownloads, 0, nullptr, &downloads)) && downloads) {
+        const std::wstring candidate(downloads);
+        if (candidate.rfind(L"\\", 0) != 0 &&
+            std::find(roots.begin(), roots.end(), candidate) == roots.end()) {
+            roots.push_back(candidate);
+        }
+    }
+    CoTaskMemFree(downloads);
+
+    std::deque<LookupScanDirectory> pending;
+    for (const std::wstring& root : roots) pending.push_back({root, 0});
+    std::vector<IndexedLookupFile> found;
+    found.reserve(12000);
+    constexpr size_t kMaximumIndexedFiles = 40000;
+    constexpr int kMaximumDepth = 6;
+
+    while (!pending.empty() && found.size() < kMaximumIndexedFiles) {
+        LookupScanDirectory current = std::move(pending.front());
+        pending.pop_front();
+        WIN32_FIND_DATAW data{};
+        const std::wstring pattern = current.path + L"\\*";
+        HANDLE search = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data,
+                                          FindExSearchNameMatch, nullptr, 0);
+        if (search == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) continue;
+            const DWORD attributes = data.dwFileAttributes;
+            const bool directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (directory) {
+                if (current.depth < kMaximumDepth &&
+                    !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                    !LookupSkipIndexedDirectory(data.cFileName)) {
+                    pending.push_back({current.path + L"\\" + data.cFileName,
+                                       current.depth + 1});
+                }
+                continue;
+            }
+            if (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM)) continue;
+            if (data.cFileName[0] == L'.') continue;
+            IndexedLookupFile file;
+            file.name = data.cFileName;
+            file.path = current.path + L"\\" + data.cFileName;
+            const size_t slash = current.path.find_last_of(L"\\/");
+            file.parent = slash == std::wstring::npos
+                ? current.path : current.path.substr(slash + 1);
+            found.push_back(std::move(file));
+            if (found.size() >= kMaximumIndexedFiles) break;
+        } while (FindNextFileW(search, &data));
+        FindClose(search);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_lookupFileIndexMutex);
+        g_lookupFileIndex = std::move(found);
+    }
+    g_lookupFileIndexReady.store(true, std::memory_order_release);
+    g_layoutDirty = true;
+    if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_LAYOUT_CHANGED, 0, 0);
+}
+
+void StartLookupFileIndexer() {
+    if (g_lookupFileIndexStarted.exchange(true, std::memory_order_acq_rel)) return;
+    std::thread([] {
+        try {
+            ScanLookupFileIndex();
+        } catch (...) {
+            g_lookupFileIndexReady.store(true, std::memory_order_release);
+            if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_LAYOUT_CHANGED, 0, 0);
+        }
+    }).detach();
+}
+
+std::wstring EncodeWinScpSiteName(const std::wstring& name) {
+    const int bytesNeeded = WideCharToMultiByte(CP_UTF8, 0, name.data(),
+        static_cast<int>(name.size()), nullptr, 0, nullptr, nullptr);
+    if (bytesNeeded <= 0) return name;
+    std::string utf8(static_cast<size_t>(bytesNeeded), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()),
+                        utf8.data(), bytesNeeded, nullptr, nullptr);
+    static constexpr char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    encoded.reserve(utf8.size() * 3);
+    for (unsigned char ch : utf8) {
+        const bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+                          ch == '.' || ch == '~';
+        if (safe) encoded.push_back(static_cast<char>(ch));
+        else {
+            encoded.push_back('%');
+            encoded.push_back(hex[(ch >> 4) & 0x0F]);
+            encoded.push_back(hex[ch & 0x0F]);
+        }
+    }
+    return SharedJson::FromUtf8(encoded);
 }
 
 int InstalledAppMatchScore(const std::wstring& appName, const std::wstring& needle) {
@@ -19403,27 +19711,92 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
     }
 
     const std::wstring needle = ToLowerCopy(typed);
-    std::vector<std::pair<int, size_t>> appMatches;
+    std::vector<InstalledLookupApp> matchingApps;
+    std::vector<InstalledLookupApp> winscpApps;
     {
         std::lock_guard<std::mutex> guard(g_installedLookupAppsMutex);
+        std::vector<std::pair<int, size_t>> appMatches;
         for (size_t i = 0; i < g_installedLookupApps.size(); ++i) {
-            const int score = InstalledAppMatchScore(ToLowerCopy(g_installedLookupApps[i].name), needle);
+            const InstalledLookupApp& app = g_installedLookupApps[i];
+            const std::wstring appName = ToLowerCopy(app.name);
+            if (appName.find(L"winscp") != std::wstring::npos) winscpApps.push_back(app);
+            const int score = InstalledAppMatchScore(appName, needle);
             if (score < 1000) appMatches.emplace_back(score, i);
         }
         std::stable_sort(appMatches.begin(), appMatches.end(),
                          [](const auto& a, const auto& b) { return a.first < b.first; });
-        const size_t appLimit = std::min<size_t>(3, appMatches.size());
-        for (size_t i = 0; i < appLimit && rows.size() < cap - 1; ++i) {
-            const auto& app = g_installedLookupApps[appMatches[i].second];
-            rows.push_back({LookupRowKind::App, std::wstring(), app.name, L"App", app.launchTarget});
+        for (size_t i = 0; i < appMatches.size() && matchingApps.size() < 2; ++i) {
+            matchingApps.push_back(g_installedLookupApps[appMatches[i].second]);
         }
     }
 
-    rows.push_back({LookupRowKind::Typed, typed, typed, std::wstring()});
+    for (const InstalledLookupApp& app : matchingApps) {
+        if (rows.size() >= cap) break;
+        rows.push_back({LookupRowKind::App, std::wstring(), app.name, L"App", app.launchTarget});
+    }
+
+    // Match WinSCP's Jump List site names independently of the app name, so
+    // searching for "ubuntu", a host name, or a folder/site name finds it too.
+    std::vector<std::wstring> sites;
+    {
+        std::lock_guard<std::mutex> lock(g_winScpRecentMutex);
+        sites = g_winScpRecentSites;
+    }
+    const InstalledLookupApp* winscpApp = winscpApps.empty() ? nullptr : &winscpApps.front();
+    if (winscpApp) {
+        for (const std::wstring& site : sites) {
+            if (rows.size() >= cap - 1) break;
+            if (ToLowerCopy(site).find(needle) == std::wstring::npos &&
+                ToLowerCopy(winscpApp->name).find(needle) == std::wstring::npos) {
+                continue;
+            }
+            LookupRow row;
+            row.kind = LookupRowKind::AppRecent;
+            row.label = site;
+            row.detail = L"WinSCP · Recent Site";
+            row.launchTarget = site;
+            row.appExecutablePath = winscpApp->executablePath;
+            row.appParsingName = winscpApp->launchTarget;
+            rows.push_back(std::move(row));
+        }
+    }
+
+    // Search the user's indexed local folders by file name. The index is built
+    // off the UI thread and published atomically after the initial scan.
+    if (g_lookupFileIndexReady.load(std::memory_order_acquire) && rows.size() < cap) {
+        std::vector<std::pair<int, size_t>> fileMatches;
+        {
+            std::lock_guard<std::mutex> lock(g_lookupFileIndexMutex);
+            for (size_t i = 0; i < g_lookupFileIndex.size(); ++i) {
+                const std::wstring name = ToLowerCopy(g_lookupFileIndex[i].name);
+                const size_t at = name.find(needle);
+                if (at == std::wstring::npos) continue;
+                const int score = at == 0 ? 0 : (at == name.find_last_of(L'.') ? 1 : 2);
+                fileMatches.emplace_back(score, i);
+            }
+        }
+        std::stable_sort(fileMatches.begin(), fileMatches.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::lock_guard<std::mutex> lock(g_lookupFileIndexMutex);
+        for (size_t i = 0; i < fileMatches.size() && rows.size() < cap - 1 && i < 3; ++i) {
+            const IndexedLookupFile& file = g_lookupFileIndex[fileMatches[i].second];
+            LookupRow row;
+            row.kind = LookupRowKind::File;
+            row.label = file.name;
+            row.detail = file.parent;
+            row.launchTarget = file.path;
+            rows.push_back(std::move(row));
+        }
+    }
+
+    if (rows.empty()) {
+        rows.push_back({LookupRowKind::Typed, typed, typed, std::wstring()});
+    }
+
     for (const LookupRecent& r : recents) {
         if (rows.size() >= cap) break;
         const std::wstring q = ToLowerCopy(r.query);
-        if (q == needle) continue;  // the Typed row already covers it
+        if (q == needle) continue;
         if (q.find(needle) == std::wstring::npos &&
             ToLowerCopy(r.title).find(needle) == std::wstring::npos) {
             continue;
@@ -20338,6 +20711,47 @@ void SubmitLookup(const std::wstring& rawText) {
     }).detach();
 }
 
+void LaunchLookupFile(HWND hwnd, const LookupRow& row) {
+    if (row.kind != LookupRowKind::File || row.launchTarget.empty()) return;
+    const std::wstring path = row.launchTarget;
+    CloseLookupPanel(hwnd);
+    SHELLEXECUTEINFOW open{sizeof(open)};
+    open.fMask = SEE_MASK_NOASYNC;
+    open.lpVerb = L"open";
+    open.lpFile = path.c_str();
+    open.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&open);
+}
+
+void LaunchLookupAppRecent(HWND hwnd, const LookupRow& row) {
+    if (row.kind != LookupRowKind::AppRecent || row.launchTarget.empty()) return;
+    const std::wstring site = EncodeWinScpSiteName(row.launchTarget);
+    const std::wstring parameters = L"\"" + site + L"\" /uploadifany";
+    CloseLookupPanel(hwnd);
+
+    SHELLEXECUTEINFOW launch{sizeof(launch)};
+    launch.fMask = SEE_MASK_NOASYNC;
+    launch.lpVerb = L"open";
+    launch.lpParameters = parameters.c_str();
+    launch.nShow = SW_SHOWNORMAL;
+    if (!row.appExecutablePath.empty()) {
+        launch.lpFile = row.appExecutablePath.c_str();
+        ShellExecuteExW(&launch);
+        return;
+    }
+
+    // Fallback to the registered AppsFolder item if its shortcut did not expose
+    // a filesystem path; pass only the site name, never credentials.
+    PIDLIST_ABSOLUTE itemIdList = nullptr;
+    if (SUCCEEDED(SHParseDisplayName(row.appParsingName.c_str(), nullptr,
+                                     &itemIdList, 0, nullptr)) && itemIdList) {
+        launch.fMask |= SEE_MASK_IDLIST;
+        launch.lpIDList = itemIdList;
+        ShellExecuteExW(&launch);
+        ILFree(itemIdList);
+    }
+}
+
 void LaunchLookupApp(HWND hwnd, const LookupRow& row) {
     if (row.kind != LookupRowKind::App || row.launchTarget.empty()) return;
     const std::wstring parsingName = row.launchTarget;
@@ -20377,6 +20791,8 @@ void SubmitLookupSelection(HWND hwnd) {
         const int idx = ClampInt(g_lookupUi.selected, 0, static_cast<int>(rows.size()) - 1);
         const LookupRow& row = rows[static_cast<size_t>(idx)];
         if (row.kind == LookupRowKind::App) LaunchLookupApp(hwnd, row);
+        else if (row.kind == LookupRowKind::AppRecent) LaunchLookupAppRecent(hwnd, row);
+        else if (row.kind == LookupRowKind::File) LaunchLookupFile(hwnd, row);
         else SubmitLookup(row.query);
     } else {
         SubmitLookup(g_lookupUi.text);
@@ -20482,6 +20898,20 @@ void StartQuickLookup(HWND hwnd) {
     // Populate the same registered-app catalogue used by Windows Start search.
     // It is cached for the life of this process so keystrokes never scan disk.
     RefreshInstalledLookupApps();
+    StartLookupFileIndexer();
+    {
+        std::wstring winscpPath;
+        {
+            std::lock_guard<std::mutex> guard(g_installedLookupAppsMutex);
+            for (const InstalledLookupApp& app : g_installedLookupApps) {
+                if (ToLowerCopy(app.name).find(L"winscp") != std::wstring::npos) {
+                    winscpPath = app.executablePath;
+                    break;
+                }
+            }
+        }
+        RefreshWinScpRecentSites(winscpPath);
+    }
 
     // Clipboard text is only offered as a suggestion row; nothing is sent anywhere yet.
     std::wstring clip = QuickLookup::NormalizeQuery(ReadClipboardText(hwnd));
@@ -20655,6 +21085,8 @@ bool HandleLookupClick(int x, int y) {
         if (row >= 0) {
             const LookupRow& selected = rows[static_cast<size_t>(row)];
             if (selected.kind == LookupRowKind::App) LaunchLookupApp(g_hwnd, selected);
+            else if (selected.kind == LookupRowKind::AppRecent) LaunchLookupAppRecent(g_hwnd, selected);
+            else if (selected.kind == LookupRowKind::File) LaunchLookupFile(g_hwnd, selected);
             else SubmitLookup(selected.query);
             return true;
         }
@@ -33532,12 +33964,18 @@ class Renderer {
 
             const int glyph = row.kind == LookupRowKind::Typed ? 0
                               : row.kind == LookupRowKind::Clipboard ? 2
-                              : row.kind == LookupRowKind::App ? 4 : 1;
-            ID2D1SolidColorBrush* glyphBrush = (row.kind == LookupRowKind::Recent)
-                ? mutedBrush_.Get() : accentBrush_.Get();
-            glyphBrush->SetOpacity(row.kind == LookupRowKind::Recent ? 0.70f : 0.92f);
+                              : row.kind == LookupRowKind::App ? 4
+                              : row.kind == LookupRowKind::File ? 5 : 1;
+            ID2D1SolidColorBrush* glyphBrush =
+                (row.kind == LookupRowKind::Recent || row.kind == LookupRowKind::AppRecent)
+                    ? mutedBrush_.Get() : accentBrush_.Get();
+            glyphBrush->SetOpacity(
+                (row.kind == LookupRowKind::Recent || row.kind == LookupRowKind::AppRecent)
+                    ? 0.70f : 0.92f);
             DrawLookupGlyph(D2D1::Point2F(rr.left + 17.0f, midY), 14.0f, glyph, glyphBrush);
-            glyphBrush->SetOpacity(row.kind == LookupRowKind::Recent ? 0.75f : 1.0f);
+            glyphBrush->SetOpacity(
+                (row.kind == LookupRowKind::Recent || row.kind == LookupRowKind::AppRecent)
+                    ? 0.75f : 1.0f);
 
             const float x0 = rr.left + 34.0f;
             const float x1 = rr.right - (selected ? 34.0f : 10.0f);
