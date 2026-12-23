@@ -8603,7 +8603,7 @@ namespace LookupLayout {
     constexpr float kSectionH = 18.0f;   // "Recent ... Clear" header band
     constexpr float kRowH = 32.0f;
     constexpr float kRowGap = 3.0f;
-    constexpr float kStatusH = 30.0f;    // one-line states under the box
+    constexpr float kStatusH = 34.0f;    // one-line state plus the optional search action
     constexpr int kMaxRows = 8;
     constexpr double kCaretPeriod = 1.0;
     constexpr double kCaretOn = 0.55;
@@ -8641,6 +8641,7 @@ struct LookupActionHit {
 };
 LookupActionHit g_lookupSeeMoreHit;
 LookupActionHit g_lookupSourceHit;
+LookupActionHit g_lookupGoogleHit;
 
 enum class SongIdStatus {
     Listening,
@@ -20880,9 +20881,6 @@ void SubmitLookup(const std::wstring& rawText) {
             QuickLookup::PushRecentLocked(g_state, query, cached);  // bump it to the top
         }
         PublishNewLookup(snap, false);
-        if (!cachedFound) {
-            QuickLookup::OpenGoogleFallback(query);
-        }
         return;
     }
 
@@ -20900,16 +20898,6 @@ void SubmitLookup(const std::wstring& rawText) {
                 QuickLookup::CacheStore(key, outcome == QuickLookup::Outcome::Found, result);
             }
             QuickLookup::ApplyResult(id, query, outcome == QuickLookup::Outcome::Found, result);
-            if (outcome != QuickLookup::Outcome::Found) {
-                bool stillCurrent = false;
-                {
-                    std::lock_guard lock(g_stateMutex);
-                    stillCurrent = g_lookupRequestSeq.load(std::memory_order_relaxed) == id &&
-                                   g_state.lookup.active && g_state.lookup.query == query &&
-                                   NowSeconds() < g_state.lookup.expiresAt;
-                }
-                if (stillCurrent) QuickLookup::OpenGoogleFallback(query);
-            }
             Wh_Log(L"Quick Lookup: finished (outcome %d).", static_cast<int>(outcome));
         } catch (...) {
             Wh_Log(L"Quick Lookup: lookup threw an exception.");
@@ -21254,6 +21242,15 @@ bool HandleLookupClick(int x, int y) {
     TouchLookupPanel();
     if (!pt.valid) return true;
 
+    if (status == LookupStatus::NoResult && g_lookupGoogleHit.Contains(pt)) {
+        std::wstring query;
+        {
+            std::lock_guard lock(g_stateMutex);
+            query = g_state.lookup.query;
+        }
+        if (!query.empty()) QuickLookup::OpenGoogleFallback(query);
+        return true;
+    }
     if (status == LookupStatus::Found) {
         if (g_lookupSeeMoreHit.Contains(pt)) {
             const int currentLines = ui.expandedLines > 0
@@ -21326,8 +21323,9 @@ LPCWSTR LookupCursorAt(int x, int y) {
     LookupStatus status = LookupStatus::Search;
     const std::vector<LookupRow> rows = CurrentLookupRows(&status);
     const MediaContentPoint pt = MediaContentFromClient(x, y);
-    if (status == LookupStatus::Found &&
-        (g_lookupSeeMoreHit.Contains(pt) || g_lookupSourceHit.Contains(pt))) {
+    if ((status == LookupStatus::NoResult && g_lookupGoogleHit.Contains(pt)) ||
+        (status == LookupStatus::Found &&
+         (g_lookupSeeMoreHit.Contains(pt) || g_lookupSourceHit.Contains(pt)))) {
         return IDC_HAND;
     }
     if (status == LookupStatus::Search) {
@@ -34277,18 +34275,44 @@ class Renderer {
         textBrush_->SetOpacity(0.96f);
     }
 
-    // "Looking up..." / "No result found" under the box.
+    // API result status under the box. If all configured sources have no answer,
+    // keep the query in the panel and offer Google as an explicit next action.
     void DrawLookupStatus(D2D1_RECT_F rect, const LookupSnapshot& lk) {
         const float left = rect.left + LookupLayout::kPadX + 4.0f;
         const float right = rect.right - LookupLayout::kPadX - 4.0f;
         const float y = rect.top + LookupLayout::kBelowField;
-        const wchar_t* msg = lk.status == LookupStatus::Loading ? Loc(L"Looking up...")
-                                                                : Loc(L"No result found");
+        const bool noResult = lk.status == LookupStatus::NoResult;
+        const wchar_t* msg = noResult ? Loc(L"No result found")
+                                      : Loc(L"Looking up...");
+        const float buttonWidth = noResult ? 108.0f : 0.0f;
         DWRITE_TEXT_METRICS tm{};
-        if (auto layout = MakeLineLayout(msg, textFormat_.Get(), right - left, &tm, true)) {
-            mutedBrush_->SetOpacity(0.75f);
-            target_->DrawTextLayout(D2D1::Point2F(left, y + (LookupLayout::kStatusH - tm.height) * 0.5f),
-                                    layout.Get(), mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+        if (auto layout = MakeLineLayout(msg, textFormat_.Get(),
+                                         right - left - buttonWidth - (noResult ? 8.0f : 0.0f),
+                                         &tm, true)) {
+            mutedBrush_->SetOpacity(0.78f);
+            target_->DrawTextLayout(
+                D2D1::Point2F(left, y + (LookupLayout::kStatusH - tm.height) * 0.5f),
+                layout.Get(), mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+        if (noResult) {
+            const D2D1_RECT_F button = D2D1::RectF(
+                right - buttonWidth, y + 3.0f, right, y + LookupLayout::kStatusH - 3.0f);
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(button, 8.0f, 8.0f), raisedStrongBrush_.Get());
+            if (smallTextFormat_) {
+                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                accentBrush_->SetOpacity(0.98f);
+                const wchar_t* label = L"Open Google  ↗";
+                target_->DrawTextW(label, static_cast<UINT32>(wcslen(label)),
+                                   smallTextFormat_.Get(), button, accentBrush_.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                accentBrush_->SetOpacity(1.0f);
+            }
+            g_lookupGoogleHit = {button.left - rect.left, button.top - rect.top,
+                                 button.right - rect.left, button.bottom - rect.top, true};
         }
     }
 
@@ -34393,6 +34417,7 @@ class Renderer {
         const LookupSnapshot& lk = state.lookup;
         g_lookupSeeMoreHit = {};
         g_lookupSourceHit = {};
+        g_lookupGoogleHit = {};
         const float h = rect.bottom - rect.top;
         const float w = rect.right - rect.left;
         if (h < 24.0f || w < 100.0f) return;
