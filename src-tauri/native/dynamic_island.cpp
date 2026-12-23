@@ -12394,30 +12394,10 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     s.origin.x += settings.offsetX;
     return s;
 }
-float SideOsdSlideOffset(const SharedState& state, IslandKind kind, double now) {
-    double startedAt = 0.0;
-    double expiresAt = 0.0;
-    if (kind == IslandKind::Volume) {
-        startedAt = state.volume.startedAt;
-        expiresAt = state.volume.expiresAt;
-    } else if (kind == IslandKind::Brightness) {
-        startedAt = state.brightness.startedAt;
-        expiresAt = state.brightness.expiresAt;
-    } else {
-        return 0.0f;
-    }
-    const auto ease = [](double value) {
-        const double t = std::clamp(value, 0.0, 1.0);
-        return static_cast<float>(t * t * (3.0 - 2.0 * t));
-    };
-    constexpr double kEnterSeconds = 0.22;
-    constexpr double kExitSeconds = 0.18;
-    const float entering = startedAt > 0.0
-        ? 1.0f - ease((now - startedAt) / kEnterSeconds) : 0.0f;
-    const double remaining = expiresAt - now;
-    const float leaving = remaining < kExitSeconds
-        ? 1.0f - ease(remaining / kExitSeconds) : 0.0f;
-    return 58.0f * std::max(entering, leaving);
+float SideOsdSlideOffset(const SharedState&, IslandKind, double) {
+    // Keep the side control pinned to its edge position. Sliding the pill itself
+    // made the dock appear to jump when volume / brightness notifications surfaced.
+    return 0.0f;
 }
 
 
@@ -31793,8 +31773,9 @@ class Renderer {
 
         // The black island surface is supplied by DrawPillSurface. Draw a clean
         // vertical track and fill from the bottom, matching Windows' edge OSD.
-        const float trackTop = rect.top + 38.0f;
-        const float trackBottom = rect.bottom - 58.0f;
+        // Shorter track with more breathing room above and below the fill.
+        const float trackTop = rect.top + 49.0f;
+        const float trackBottom = rect.bottom - 73.0f;
         const float trackWidth = 8.0f;
         const D2D1_RECT_F track = D2D1::RectF(
             cx - trackWidth * 0.5f, trackTop, cx + trackWidth * 0.5f, trackBottom);
