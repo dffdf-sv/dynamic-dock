@@ -19576,6 +19576,11 @@ struct LookupRow {
     int actionId = 0;
 };
 
+std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
+                                            const LookupUiState& ui);
+void PreviewLookupFile(HWND hwnd, const LookupRow& row);
+void RunLookupAction(HWND hwnd, const LookupRow& action, const LookupRow& parent);
+
 struct LookupCalcResult {
     bool matched = false;
     bool liveCurrency = false;
@@ -21225,6 +21230,15 @@ std::vector<LookupRow> CurrentLookupRows(LookupStatus* status) {
     return BuildLookupVisibleRows(g_state.lookupRecent, g_lookupUi);
 }
 
+std::vector<LookupRow> CurrentLookupBaseRows() {
+    std::vector<LookupRecent> recent;
+    {
+        std::lock_guard lock(g_stateMutex);
+        recent = g_state.lookupRecent;
+    }
+    return BuildLookupRows(recent, g_lookupUi);
+}
+
 void ForceForeground(HWND hwnd) {
     INPUT input{};
     SendInput(1, &input, sizeof(INPUT));
@@ -21405,6 +21419,224 @@ void LaunchLookupFile(HWND hwnd, const LookupRow& row) {
     ShellExecuteExW(&open);
 }
 
+// Native host for the Windows Shell preview handler registered for a file type.
+// This uses IPreviewHandler rather than launching the file's normal editor.
+ComPtr<IPreviewHandler> g_lookupPreviewHandler;
+HWND g_lookupPreviewWindow = nullptr;
+bool g_lookupPreviewComInitialized = false;
+constexpr wchar_t kPreviewHandlerAssociation[] = L"{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+constexpr wchar_t kPreviewWindowClass[] = L"DynamicDock.QuickLook.PreviewHost";
+
+std::wstring ReadRegistryDefaultString(HKEY root, const std::wstring& subkey) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return {};
+    DWORD type = 0, bytes = 0;
+    LONG status = RegQueryValueExW(key, nullptr, nullptr, &type, nullptr, &bytes);
+    if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) ||
+        bytes < sizeof(wchar_t) || bytes > 32768) {
+        RegCloseKey(key);
+        return {};
+    }
+    std::vector<wchar_t> buffer(bytes / sizeof(wchar_t) + 1, L'\0');
+    status = RegQueryValueExW(key, nullptr, nullptr, &type,
+                              reinterpret_cast<BYTE*>(buffer.data()), &bytes);
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS ? std::wstring(buffer.data()) : std::wstring();
+}
+
+std::wstring LookupPreviewHandlerClsid(const std::wstring& path) {
+    const size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos || dot + 1 >= path.size()) return {};
+    const std::wstring extension = path.substr(dot);
+    std::wstring clsid = ReadRegistryDefaultString(HKEY_CLASSES_ROOT,
+        extension + L"\\shellex\\" + kPreviewHandlerAssociation);
+    if (!clsid.empty()) return clsid;
+    const std::wstring progId = ReadRegistryDefaultString(HKEY_CLASSES_ROOT, extension);
+    if (progId.empty()) return {};
+    return ReadRegistryDefaultString(HKEY_CLASSES_ROOT,
+        progId + L"\\shellex\\" + kPreviewHandlerAssociation);
+}
+
+LRESULT CALLBACK LookupPreviewWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+        case WM_SIZE:
+            if (g_lookupPreviewHandler) {
+                RECT rect{};
+                GetClientRect(hwnd, &rect);
+                g_lookupPreviewHandler->SetRect(&rect);
+            }
+            return 0;
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            if (g_lookupPreviewHandler) {
+                g_lookupPreviewHandler->Unload();
+                g_lookupPreviewHandler.Reset();
+            }
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            if (g_lookupPreviewHandler) {
+                g_lookupPreviewHandler->Unload();
+                g_lookupPreviewHandler.Reset();
+            }
+            g_lookupPreviewWindow = nullptr;
+            if (g_lookupPreviewComInitialized) {
+                CoUninitialize();
+                g_lookupPreviewComInitialized = false;
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+void PreviewLookupFile(HWND hwnd, const LookupRow& row) {
+    if (row.kind != LookupRowKind::File || row.launchTarget.empty()) return;
+    const std::wstring path = row.launchTarget;
+    const std::wstring clsidText = LookupPreviewHandlerClsid(path);
+    if (clsidText.empty()) {
+        // Keep the user in the launcher if Windows has no previewer for this type.
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool comAlreadyInitialized = comResult == RPC_E_CHANGED_MODE;
+    if (FAILED(comResult) && !comAlreadyInitialized) return;
+    g_lookupPreviewComInitialized = !comAlreadyInitialized;
+
+    CLSID clsid{};
+    if (FAILED(CLSIDFromString(const_cast<LPOLESTR>(clsidText.c_str()), &clsid))) {
+        if (g_lookupPreviewComInitialized) { CoUninitialize(); g_lookupPreviewComInitialized = false; }
+        return;
+    }
+
+    g_lookupPreviewHandler.Reset();
+    HRESULT created = CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                                       IID_PPV_ARGS(&g_lookupPreviewHandler));
+    if (FAILED(created) || !g_lookupPreviewHandler) {
+        if (g_lookupPreviewComInitialized) { CoUninitialize(); g_lookupPreviewComInitialized = false; }
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+
+    ComPtr<IInitializeWithFile> initializeWithFile;
+    HRESULT initialized = g_lookupPreviewHandler.As(&initializeWithFile);
+    if (SUCCEEDED(initialized) && initializeWithFile) {
+        initialized = initializeWithFile->Initialize(path.c_str(), STGM_READ);
+    } else {
+        ComPtr<IPersistFile> persist;
+        initialized = g_lookupPreviewHandler.As(&persist);
+        if (SUCCEEDED(initialized) && persist) initialized = persist->Load(path.c_str(), STGM_READ);
+    }
+    if (FAILED(initialized)) {
+        g_lookupPreviewHandler.Reset();
+        if (g_lookupPreviewComInitialized) { CoUninitialize(); g_lookupPreviewComInitialized = false; }
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+
+    static std::once_flag registered;
+    std::call_once(registered, [] {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = LookupPreviewWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = kPreviewWindowClass;
+        RegisterClassExW(&wc);
+    });
+
+    wchar_t title[MAX_PATH] = L"Quick Look";
+    const std::wstring leaf = path.substr(path.find_last_of(L"\\/") == std::wstring::npos
+        ? 0 : path.find_last_of(L"\\/") + 1);
+    std::wstring windowTitle = L"Quick Look — " + leaf;
+    RECT area{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+    const int width = std::min(1000L, std::max(620L, area.right - area.left - 100));
+    const int height = std::min(760L, std::max(420L, area.bottom - area.top - 100));
+    const int x = area.left + ((area.right - area.left) - width) / 2;
+    const int y = area.top + ((area.bottom - area.top) - height) / 2;
+    g_lookupPreviewWindow = CreateWindowExW(WS_EX_APPWINDOW, kPreviewWindowClass,
+        windowTitle.c_str(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        x, y, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_lookupPreviewWindow) {
+        g_lookupPreviewHandler.Reset();
+        if (g_lookupPreviewComInitialized) { CoUninitialize(); g_lookupPreviewComInitialized = false; }
+        return;
+    }
+
+    RECT client{};
+    GetClientRect(g_lookupPreviewWindow, &client);
+    if (FAILED(g_lookupPreviewHandler->SetWindow(g_lookupPreviewWindow, &client)) ||
+        FAILED(g_lookupPreviewHandler->DoPreview())) {
+        g_lookupPreviewHandler->Unload();
+        g_lookupPreviewHandler.Reset();
+        DestroyWindow(g_lookupPreviewWindow);
+        if (g_lookupPreviewComInitialized) { CoUninitialize(); g_lookupPreviewComInitialized = false; }
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    ShowWindow(g_lookupPreviewWindow, SW_SHOW);
+    SetForegroundWindow(g_lookupPreviewWindow);
+    TouchLookupPanel();
+}
+
+void RunLookupAction(HWND hwnd, const LookupRow& action, const LookupRow& parent) {
+    auto openTarget = [&](const std::wstring& target) {
+        if (!target.empty()) ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        CloseLookupPanel(hwnd);
+    };
+    switch (action.actionId) {
+        case 1: LaunchLookupFile(hwnd, parent); break;
+        case 2: PreviewLookupFile(hwnd, parent); break;
+        case 3: CopyTextToClipboard(hwnd, parent.launchTarget); break;
+        case 4: {
+            const std::wstring args = L"/select,\"" + parent.launchTarget + L"\"";
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+            CloseLookupPanel(hwnd);
+            break;
+        }
+        case 5: LaunchLookupApp(hwnd, parent); break;
+        case 6: {
+            const std::wstring args = L"/select,\"" + parent.appExecutablePath + L"\"";
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+            CloseLookupPanel(hwnd);
+            break;
+        }
+        case 7: LaunchLookupAppRecent(hwnd, parent); break;
+        case 8: CopyTextToClipboard(hwnd, parent.label.rfind(L"= ", 0) == 0 ? parent.label.substr(2) : parent.label); break;
+        case 9: openTarget(parent.launchTarget); break;
+        case 10: QuickLookup::OpenGoogleFallback(parent.query); CloseLookupPanel(hwnd); break;
+        case 11:
+        case 12:
+        case 13: {
+            const wchar_t* kind = action.actionId == 11 ? L"email" :
+                                  action.actionId == 12 ? L"calendar" : L"contacts";
+            const std::wstring target = L"search-ms:query=" +
+                AsciiToWide(UrlEncodeComponent(parent.query)) + L"&crumb=kind:" + kind;
+            openTarget(target);
+            break;
+        }
+        case 14: openTarget(L"ms-clock:focus"); break;
+        case 15: openTarget(L"ms-clock:alarm"); break;
+        case 16: {
+            const std::wstring target = L"mailto:?subject=" +
+                AsciiToWide(UrlEncodeComponent(parent.query));
+            openTarget(target);
+            break;
+        }
+        case 17: CopyTextToClipboard(hwnd, parent.query); break;
+        case 18: SubmitLookup(parent.query); break;
+        case 19: openTarget(L"ms-outlook://calendar/new"); break;
+        default: break;
+    }
+}
+
 void LaunchLookupAppRecent(HWND hwnd, const LookupRow& row) {
     if (row.kind != LookupRowKind::AppRecent || row.launchTarget.empty()) return;
     const std::wstring site = EncodeWinScpSiteName(row.launchTarget);
@@ -21473,7 +21705,7 @@ void SubmitLookupSelection(HWND hwnd) {
         const int idx = ClampInt(g_lookupUi.selected, 0, static_cast<int>(rows.size()) - 1);
         const LookupRow& row = rows[static_cast<size_t>(idx)];
         if (row.kind == LookupRowKind::QuickAction) {
-            const std::vector<LookupRow> base = BuildLookupRows(g_state.lookupRecent, g_lookupUi);
+            const std::vector<LookupRow> base = CurrentLookupBaseRows();
             if (g_lookupUi.actionParentIndex >= 0 &&
                 static_cast<size_t>(g_lookupUi.actionParentIndex) < base.size()) {
                 RunLookupAction(hwnd, row, base[static_cast<size_t>(g_lookupUi.actionParentIndex)]);
@@ -21647,7 +21879,7 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
         case VK_TAB:
             if (!ui.actionsOpen) {
                 LookupStatus tabStatus = LookupStatus::Search;
-                const std::vector<LookupRow> base = BuildLookupRows(g_state.lookupRecent, ui);
+                const std::vector<LookupRow> base = CurrentLookupBaseRows();
                 if (!base.empty()) {
                     ui.actionParentIndex = ClampInt(ui.selected, 0, static_cast<int>(base.size()) - 1);
                     ui.actionsOpen = true;
