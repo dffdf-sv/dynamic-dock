@@ -10,8 +10,9 @@ A standalone Windows desktop companion combining Bloom-style desktop controls an
 - A configurable desktop dock with app launching, running-app indicators and window previews.
 - A customisable Quick Control Centre for common Windows settings.
 - Optional modules for media, lyrics, notifications, clipboard, file tray, transfers, weather, calendar, Bluetooth, privacy indicators and hardware monitoring.
-- Quick Lookup searches installed apps, WinSCP's saved Recent Sites names and file names in common user folders (Desktop, Documents, Downloads, Pictures, Music and Videos). It indexes file names and locations, not document contents or saved connection credentials.
-- Quick Lookup displays definitions and summaries from its dictionary/Wiktionary/Wikipedia APIs, with an in-panel Google search action when the APIs have no result.
+- Quick Lookup searches installed apps, WinSCP's saved Recent Sites names, and file names in common user folders (Desktop, Documents, Downloads, Pictures, Music and Videos). The local index stores file names and locations, not document contents or saved connection credentials. Email, calendar and contact queries can be handed to Windows Search scopes, which use the Windows Search index.
+- Quick Lookup calculates arithmetic and percentages, converts common units locally, and converts currencies using the latest available Frankfurter reference rates. It displays definitions and summaries from dictionary/Wiktionary/Wikipedia APIs, with an in-panel Google search action when those sources have no result.
+- Press Space on a selected file to open its registered Windows Shell preview handler in a separate Quick Look window (supported only for file types with an installed preview handler). Press Tab on a selected result for contextual actions such as opening/copying a file, launching Focus or Clock alarms, searching email/calendar/contacts, or opening a mail draft.
 - A complete settings application with live changes, themes, layouts, shortcuts and module management.
 - Native Windows integration, with explicit permission and privacy controls.
 
