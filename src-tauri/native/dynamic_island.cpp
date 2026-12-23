@@ -8786,6 +8786,71 @@ struct MicDotTargets {
 MicDotTargets g_micDots, g_frameMicDots;
 MicDotHitGeometry g_pressedMicDot;
 
+struct VolumeMixerSession {
+    DWORD processId = 0;
+    std::wstring name;
+    float level = 1.0f;
+    bool muted = false;
+    ComPtr<ISimpleAudioVolume> volume;
+};
+enum class VolumeMixerHitKind : int { None = 0, Button = 1, MasterSlider = 2, AppSlider = 3 };
+struct VolumeMixerHit {
+    float left = 0, top = 0, right = 0, bottom = 0, trackLeft = 0, trackRight = 0;
+    VolumeMixerHitKind kind = VolumeMixerHitKind::None;
+    int index = -1;
+    bool Contains(float x,float y) const {
+        return kind != VolumeMixerHitKind::None && x >= left && x <= right && y >= top && y <= bottom;
+    }
+};
+struct VolumeMixerHitTargets {
+    VolumeMixerHit hits[8]{};
+    int count = 0;
+    void Reset() { count = 0; }
+    void Add(D2D1_RECT_F rect,const D2D1_MATRIX_3X2_F& m,VolumeMixerHitKind kind,int index=-1,
+             float trackL=0,float trackR=0) {
+        if(count>=static_cast<int>(std::size(hits))) return;
+        const D2D1_POINT_2F a=D2D1::Point2F(rect.left*m._11+rect.top*m._21+m._31,
+                                             rect.left*m._12+rect.top*m._22+m._32);
+        const D2D1_POINT_2F b=D2D1::Point2F(rect.right*m._11+rect.bottom*m._21+m._31,
+                                             rect.right*m._12+rect.bottom*m._22+m._32);
+        VolumeMixerHit h;
+        h.left=std::min(a.x,b.x); h.right=std::max(a.x,b.x);
+        h.top=std::min(a.y,b.y); h.bottom=std::max(a.y,b.y);
+        h.kind=kind; h.index=index;
+        if(trackR>trackL) {
+            h.trackLeft=trackL*m._11+rect.top*m._21+m._31;
+            h.trackRight=trackR*m._11+rect.top*m._21+m._31;
+            if(h.trackRight<h.trackLeft) std::swap(h.trackLeft,h.trackRight);
+        }
+        hits[count++]=h;
+    }
+    VolumeMixerHitTargets InClientPixels(float x,float y) const {
+        VolumeMixerHitTargets result=*this;
+        for(int i=0;i<result.count;++i) {
+            auto& h=result.hits[i]; h.left+=x; h.right+=x; h.top+=y; h.bottom+=y;
+            if(h.trackRight>h.trackLeft){h.trackLeft+=x;h.trackRight+=x;}
+        }
+        return result;
+    }
+    VolumeMixerHit Hit(float x,float y) const {
+        for(int i=count-1;i>=0;--i) if(hits[i].Contains(x,y)) return hits[i];
+        return {};
+    }
+    VolumeMixerHit Slider(int index) const {
+        const auto wanted=index<0?VolumeMixerHitKind::MasterSlider:VolumeMixerHitKind::AppSlider;
+        for(int i=0;i<count;++i) if(hits[i].kind==wanted&&hits[i].index==index) return hits[i];
+        return {};
+    }
+};
+std::atomic<bool> g_volumeMixerOpen{false};
+std::vector<VolumeMixerSession> g_volumeMixerSessions;
+VolumeMixerHitTargets g_volumeMixerHits, g_frameVolumeMixerHits;
+int g_volumeMixerDragIndex=-2;
+bool g_volumeMixerButtonPressed=false;
+void RefreshVolumeMixerSessions();
+void UpdateVolumeMixerSlider(int index,int clientX);
+
+
 // Local results offer Copy, Open and Show for files or Open for a Steam game.
 int DropButtonCount(const DropSnapshot& d) {
     if (d.mode != DropMode::Received) return 0;
@@ -17617,7 +17682,11 @@ void ApplyVolumeReading(float level, bool muted, bool canSurface) {
         g_state.system.volumeMuted = muted;
         g_state.muted = muted;
 
-        if (canSurface && changed && flyoutEnabled) {
+        if (g_volumeMixerOpen.load(std::memory_order_relaxed)) {
+            g_state.volume.percent = percent;
+            g_state.volume.muted = muted;
+            g_state.volume.deviceName = L"System audio";
+        } else if (canSurface && changed && flyoutEnabled) {
             surfaced = !g_state.volume.active;
             g_state.volume.active = true;
             g_state.volume.percent = percent;
@@ -18221,6 +18290,20 @@ void SetSystemVolumePercent(int percent) {
     ApplyVolumeReading(level, muted != FALSE, true);
 }
 
+void UpdateVolumeMixerSlider(int index,int clientX) {
+    const VolumeMixerHit hit=g_volumeMixerHits.Slider(index);
+    if(hit.trackRight<=hit.trackLeft) return;
+    const float fraction=Clamp((clientX-hit.trackLeft)/std::max(1.0f,hit.trackRight-hit.trackLeft),0.0f,1.0f);
+    const int percent=ClampInt(static_cast<int>(std::lround(fraction*100.0f)),0,100);
+    if(index<0){SetSystemVolumePercent(percent);return;}
+    if(index>=static_cast<int>(g_volumeMixerSessions.size())) return;
+    auto& session=g_volumeMixerSessions[static_cast<size_t>(index)];
+    if(session.volume&&SUCCEEDED(session.volume->SetMasterVolume(percent/100.0f,&GUID_NULL))){
+        session.level=percent/100.0f; g_layoutDirty=true;
+    }
+}
+
+
 void AdjustSystemVolumeForKey(DWORD key) {
     if (!g_endpointVolume) return;
     float level = 0.0f;
@@ -18532,6 +18615,52 @@ std::wstring AppNameFromProcessId(DWORD pid) {
     std::replace(raw.begin(), raw.end(), L'\\', L'#');
     return CleanActiveAppName(raw);
 }
+
+void RefreshVolumeMixerSessions() {
+    std::vector<VolumeMixerSession> next;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDevice> device;
+    ComPtr<IAudioSessionManager2> manager;
+    ComPtr<IAudioSessionEnumerator> sessions;
+    HRESULT hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&enumerator));
+    if(SUCCEEDED(hr)) hr=enumerator->GetDefaultAudioEndpoint(eRender,eConsole,&device);
+    if(SUCCEEDED(hr)) hr=device->Activate(__uuidof(IAudioSessionManager2),CLSCTX_ALL,nullptr,
+                                         reinterpret_cast<void**>(manager.GetAddressOf()));
+    if(SUCCEEDED(hr)) hr=manager->GetSessionEnumerator(&sessions);
+    int count=0; if(SUCCEEDED(hr)) hr=sessions->GetCount(&count);
+    if(SUCCEEDED(hr)) {
+        for(int i=0;i<count;++i) {
+            ComPtr<IAudioSessionControl> session;
+            if(FAILED(sessions->GetSession(i,&session))) continue;
+            AudioSessionState state=AudioSessionStateInactive;
+            if(FAILED(session->GetState(&state))||state!=AudioSessionStateActive) continue;
+            ComPtr<IAudioSessionControl2> c2;
+            if(FAILED(session.As(&c2))||c2->IsSystemSoundsSession()==S_OK) continue;
+            DWORD pid=0; if(c2->GetProcessId(&pid)!=S_OK) pid=0;
+            if(pid==GetCurrentProcessId()) continue;
+            ComPtr<ISimpleAudioVolume> volume;
+            if(FAILED(session.As(&volume))) continue;
+            float level=1.0f; BOOL muted=FALSE;
+            if(FAILED(volume->GetMasterVolume(&level))||FAILED(volume->GetMute(&muted))) continue;
+            std::wstring name; LPWSTR displayName=nullptr;
+            if(SUCCEEDED(session->GetDisplayName(&displayName))&&displayName) {
+                name=displayName; CoTaskMemFree(displayName);
+            }
+            if(name.empty()) name=AppNameFromProcessId(pid);
+            if(name.empty()) name=L"Application";
+            VolumeMixerSession item;
+            item.processId=pid; item.name=std::move(name); item.level=Clamp(level,0.0f,1.0f);
+            item.muted=muted!=FALSE; item.volume=std::move(volume);
+            next.push_back(std::move(item));
+        }
+    }
+    std::sort(next.begin(),next.end(),[](const VolumeMixerSession& a,const VolumeMixerSession& b){
+        return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
+    });
+    g_volumeMixerSessions=std::move(next);
+    g_layoutDirty=true;
+}
+
 
 bool GetActiveCaptureSessionsMuted(bool* hasSessions) {
     if (hasSessions) *hasSessions = false;
@@ -22900,6 +23029,7 @@ class Renderer {
         islandHiding_ = primary.width < 1.0f && primary.height < 1.0f && !secondary;
 
         g_frameMicDots = {};
+        g_frameVolumeMixerHits.Reset();
         const float hoverScale = (settings.expandOnHover && (hover || pinned)) ? 1.025f : 1.0f;
         const float scale = hoverScale;
         hoverScale_ = scale;
@@ -22983,6 +23113,8 @@ class Renderer {
         if (presented) {
             g_micDots = g_frameMicDots.InClientPixels(static_cast<float>(dirty.left),
                                                        static_cast<float>(dirty.top));
+            g_volumeMixerHits = g_frameVolumeMixerHits.InClientPixels(static_cast<float>(dirty.left),
+                                                                       static_cast<float>(dirty.top));
             stageValid_ = true;
             lastOrigin_ = stage.origin;
             lastBounds_ = bounds;
@@ -31310,7 +31442,7 @@ class Renderer {
 
     // ── Brightness banner (shares the Volume banner's look) ──────────────────
     void DrawLevelBanner(D2D1_RECT_F rect, const wchar_t* glyph, const std::wstring& label,
-                         const wchar_t* value, float pct, bool drained) {
+                         const wchar_t* value, float pct, bool drained, bool showMixerButton = false) {
         if (rect.bottom - rect.top < 24.0f || rect.right - rect.left < 140.0f) return;
         const float cy = (rect.top + rect.bottom) * 0.5f;
         const float badgeSz = (rect.bottom - rect.top) - 16.0f;
@@ -31334,18 +31466,21 @@ class Renderer {
         }
 
         const float tx = badge.right + 14;
-        D2D1_RECT_F labelRect = D2D1::RectF(tx, cy - 13.0f, rect.right - 58, cy + 3.0f);
+        const float rightInset=showMixerButton?91.0f:58.0f;
+        D2D1_RECT_F labelRect = D2D1::RectF(tx, cy - 13.0f, rect.right - rightInset, cy + 3.0f);
         mutedBrush_->SetOpacity(0.50f);
         target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()),
                            smallTextFormat_.Get(), labelRect, mutedBrush_.Get(),
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
-        D2D1_RECT_F valueRect = D2D1::RectF(rect.right - 58, cy - 13.0f, rect.right - 14, cy + 3.0f);
+        D2D1_RECT_F valueRect = D2D1::RectF(rect.right - rightInset, cy - 13.0f,
+                                             rect.right - (showMixerButton?43.0f:14.0f), cy + 3.0f);
         target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
                            valueRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         textBrush_->SetOpacity(0.90f);
 
-        D2D1_RECT_F track = D2D1::RectF(tx, cy + 7.0f, rect.right - 14, cy + 12.0f);
+        D2D1_RECT_F track = D2D1::RectF(tx, cy + 7.0f,
+                                         rect.right - (showMixerButton?43.0f:14.0f), cy + 12.0f);
         if (drained) {
             ComPtr<ID2D1SolidColorBrush> trackBrush;
             if (SUCCEEDED(target_->CreateSolidColorBrush(material_.raisedStrong, &trackBrush)) && trackBrush) {
@@ -31361,6 +31496,18 @@ class Renderer {
             }
         } else {
             DrawAccentTrack(track, pct, 2.5f);
+        }
+        if(showMixerButton) {
+            const D2D1_RECT_F button=D2D1::RectF(rect.right-34.0f,cy-13.0f,rect.right-8.0f,cy+13.0f);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(button,9.0f,9.0f),raisedStrongBrush_.Get());
+            const float cx=(button.left+button.right)*0.5f, cyb=(button.top+button.bottom)*0.5f;
+            accentBrush_->SetOpacity(0.95f);
+            target_->DrawLine(D2D1::Point2F(cx-2.0f,cyb-3.5f),D2D1::Point2F(cx+2.0f,cyb),
+                              accentBrush_.Get(),1.7f,RoundStroke());
+            target_->DrawLine(D2D1::Point2F(cx+2.0f,cyb),D2D1::Point2F(cx-2.0f,cyb+3.5f),
+                              accentBrush_.Get(),1.7f,RoundStroke());
+            D2D1_MATRIX_3X2_F transform; target_->GetTransform(&transform);
+            g_frameVolumeMixerHits.Add(button,transform,VolumeMixerHitKind::Button,0);
         }
         accentBrush_->SetOpacity(1.0f);
         mutedBrush_->SetOpacity(0.58f);
@@ -31810,20 +31957,92 @@ class Renderer {
         mutedBrush_->SetOpacity(0.50f);
     }
 
-    void DrawVolume(const SharedState& state, D2D1_RECT_F rect) {
-        const bool muted = state.volume.muted || state.volume.percent == 0;
-        wchar_t value[32] = {};
-        if (muted) {
-            wcscpy_s(value, ARRAYSIZE(value), Loc(L"Muted"));
-        } else {
-            swprintf_s(value, L"%d%%", state.volume.percent);
+    void DrawVolume(const SharedState& state,D2D1_RECT_F rect) {
+        if(g_volumeMixerOpen.load(std::memory_order_relaxed)){DrawVolumeMixer(state,rect);return;}
+        const bool muted=state.volume.muted||state.volume.percent==0;
+        wchar_t value[32]={};
+        if(muted) wcscpy_s(value,ARRAYSIZE(value),Loc(L"Muted"));
+        else swprintf_s(value,L"%d%%",state.volume.percent);
+        const std::wstring label=state.volume.deviceName.empty()?std::wstring(Loc(L"Volume")):state.volume.deviceName;
+        const wchar_t* glyph=muted?L"\uE74F":(usingFluentIcons_?L"\uE767":L"\uE993");
+        DrawLevelBanner(rect,glyph,label,value,
+                        Clamp(state.volume.displayPercent/100.0f,0.0f,1.0f),muted,true);
+    }
+
+    void DrawVolumeMixer(const SharedState& state,D2D1_RECT_F rect) {
+        const float left=rect.left+16.0f,right=rect.right-16.0f;
+        D2D1_MATRIX_3X2_F transform; target_->GetTransform(&transform);
+        D2D1_RECT_F heading=D2D1::RectF(left,rect.top+13.0f,right-42.0f,rect.top+34.0f);
+        if(boldTextFormat_){
+            boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            target_->DrawTextW(L"Volume mixer",12,boldTextFormat_.Get(),heading,textBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            boldTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         }
-        const std::wstring label = state.volume.deviceName.empty()
-            ? std::wstring(Loc(L"Volume"))
-            : state.volume.deviceName;
-        const wchar_t* glyph = muted ? L"\uE74F" : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
-        DrawLevelBanner(rect, glyph, label, value,
-                        Clamp(state.volume.displayPercent / 100.0f, 0.0f, 1.0f), muted);
+        const D2D1_RECT_F close=D2D1::RectF(right-28.0f,rect.top+9.0f,right-2.0f,rect.top+35.0f);
+        target_->FillRoundedRectangle(D2D1::RoundedRect(close,9.0f,9.0f),raisedStrongBrush_.Get());
+        if(smallTextFormat_){
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target_->DrawTextW(L"×",1,smallTextFormat_.Get(),close,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        g_frameVolumeMixerHits.Add(close,transform,VolumeMixerHitKind::Button,1);
+
+        auto drawSlider=[&](const std::wstring& name,int percent,float y,int index,
+                            VolumeMixerHitKind kind,bool isMuted){
+            const D2D1_RECT_F row=D2D1::RectF(left,y,right,y+36.0f);
+            DrawCard(row,8.0f,false);
+            const D2D1_RECT_F nameRect=D2D1::RectF(row.left+10.0f,y+3.0f,row.right-52.0f,y+17.0f);
+            const D2D1_RECT_F valueRect=D2D1::RectF(row.right-50.0f,y+3.0f,row.right-10.0f,y+17.0f);
+            mutedBrush_->SetOpacity(0.72f);
+            target_->DrawTextW(name.c_str(),static_cast<UINT32>(name.size()),smallTextFormat_.Get(),
+                               nameRect,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            wchar_t value[20]={};
+            if(isMuted) wcscpy_s(value,ARRAYSIZE(value),L"Muted");
+            else swprintf_s(value,L"%d%%",percent);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            textBrush_->SetOpacity(0.94f);
+            target_->DrawTextW(value,static_cast<UINT32>(wcslen(value)),smallTextFormat_.Get(),
+                               valueRect,textBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            const D2D1_RECT_F track=D2D1::RectF(row.left+10.0f,y+23.0f,row.right-10.0f,y+28.0f);
+            DrawAccentTrack(track,Clamp(percent/100.0f,0.0f,1.0f),2.5f);
+            const D2D1_RECT_F hit=D2D1::RectF(track.left-3.0f,y+18.0f,track.right+3.0f,y+33.0f);
+            g_frameVolumeMixerHits.Add(hit,transform,kind,index,track.left,track.right);
+        };
+        drawSlider(L"System output",state.system.volumePercent,rect.top+43.0f,-1,
+                   VolumeMixerHitKind::MasterSlider,state.system.volumeMuted);
+        const int shown=std::min(4,static_cast<int>(g_volumeMixerSessions.size()));
+        if(shown==0){
+            D2D1_RECT_F empty=D2D1::RectF(left+6.0f,rect.top+92.0f,right-6.0f,rect.bottom-14.0f);
+            if(textFormat_){
+                textFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                const wchar_t* message=L"No apps are playing audio";
+                mutedBrush_->SetOpacity(0.76f);
+                target_->DrawTextW(message,static_cast<UINT32>(wcslen(message)),textFormat_.Get(),
+                                   empty,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                textFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+        }else{
+            for(int i=0;i<shown;++i){
+                const auto& item=g_volumeMixerSessions[static_cast<size_t>(i)];
+                const int percent=ClampInt(static_cast<int>(item.level*100.0f+0.5f),0,100);
+                drawSlider(item.name,percent,rect.top+84.0f+i*39.0f,i,
+                           VolumeMixerHitKind::AppSlider,item.muted);
+            }
+            if(g_volumeMixerSessions.size()>static_cast<size_t>(shown)){
+                mutedBrush_->SetOpacity(0.55f);
+                const std::wstring more=L"+ "+std::to_wstring(g_volumeMixerSessions.size()-shown)+L" more active apps";
+                D2D1_RECT_F moreRect=D2D1::RectF(left+4.0f,rect.bottom-14.0f,right-4.0f,rect.bottom-2.0f);
+                target_->DrawTextW(more.c_str(),static_cast<UINT32>(more.size()),smallTextFormat_.Get(),
+                                   moreRect,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+        textBrush_->SetOpacity(0.96f);
+        mutedBrush_->SetOpacity(0.75f);
     }
 
     void DrawTimer(const SharedState& state, D2D1_RECT_F rect) {
@@ -33428,9 +33647,12 @@ Activity ActivityForKind(IslandKind kind, const Settings& settings, const Shared
             activity.height = 58.0f;
             break;
         case IslandKind::Volume:
+            activity.width=g_volumeMixerOpen.load(std::memory_order_relaxed)?420.0f:300.0f;
+            activity.height=g_volumeMixerOpen.load(std::memory_order_relaxed)?262.0f:54.0f;
+            break;
         case IslandKind::Brightness:
-            activity.width = 300.0f;
-            activity.height = 54.0f;
+            activity.width=300.0f;
+            activity.height=54.0f;
             break;
         case IslandKind::BatteryLow:
             activity.width = 290.0f;
@@ -33540,7 +33762,8 @@ std::vector<IslandKind> ChooseActivities(const SharedState& state, const Setting
     if (state.micMute.active && now < state.micMute.expiresAt) {
         activities.push_back(IslandKind::MicMute);
     }
-    if (settings.volume && state.volume.active && now < state.volume.expiresAt) {
+    if (settings.volume && (g_volumeMixerOpen.load(std::memory_order_relaxed) ||
+                            (state.volume.active && now < state.volume.expiresAt))) {
         activities.push_back(IslandKind::Volume);
     }
     if (settings.brightness && state.brightness.active && now < state.brightness.expiresAt) {
@@ -35594,7 +35817,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     POINT dp;
                     GetCursorPos(&dp);
                     ScreenToClient(hwnd, &dp);
-                    if (g_micDots.Hit(dp.x, dp.y).r > 0) {
+                    if (g_micDots.Hit(dp.x, dp.y).r > 0 ||
+                        g_volumeMixerHits.Hit(dp.x, dp.y).kind != VolumeMixerHitKind::None) {
                         SetCursor(LoadCursorW(nullptr, IDC_HAND));
                         return TRUE;
                     }
@@ -35679,6 +35903,17 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     return 0;
                 }
 
+                const VolumeMixerHit mixerHit=g_volumeMixerHits.Hit(xPos,yPos);
+                if(mixerHit.kind==VolumeMixerHitKind::Button){
+                    g_volumeMixerButtonPressed=true;
+                    s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd); return 0;
+                }
+                if(mixerHit.kind==VolumeMixerHitKind::MasterSlider||mixerHit.kind==VolumeMixerHitKind::AppSlider){
+                    g_volumeMixerDragIndex=mixerHit.index;
+                    s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd);
+                    UpdateVolumeMixerSlider(g_volumeMixerDragIndex,xPos); return 0;
+                }
+
                 // File Tray: remember a press on a row so moving the mouse picks it up
                 // for dragging, while a plain click still opens it.
                 s_trayPressActive = false;
@@ -35760,6 +35995,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const int xPos = GET_X_LPARAM(lParam);
             const int yPos = GET_Y_LPARAM(lParam);
 
+            if(g_volumeMixerDragIndex!=-2){
+                if(wParam&MK_LBUTTON){UpdateVolumeMixerSlider(g_volumeMixerDragIndex,xPos);g_layoutDirty=true;}
+                else{g_volumeMixerDragIndex=-2;if(GetCapture()==hwnd)ReleaseCapture();}
+                return 0;
+            }
             if (g_quickControlsDrag != 0) {
                 if (wParam & MK_LBUTTON) {
                     UpdateQuickControlsSlider(g_quickControlsDrag, MediaContentFromClient(xPos, yPos));
@@ -35938,11 +36178,15 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_CANCELMODE:
             g_pressedMicDot = {};
             g_quickControlsDrag = 0;
+            g_volumeMixerDragIndex=-2;
+            g_volumeMixerButtonPressed=false;
             break;
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
                 g_pressedMicDot = {};
                 g_quickControlsDrag = 0;
+                g_volumeMixerDragIndex=-2;
+                g_volumeMixerButtonPressed=false;
                 if (g_scrubbing.exchange(false)) {
                     g_layoutDirty = true;
                 }
@@ -35957,6 +36201,34 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_LBUTTONUP:
             {
+                if(g_volumeMixerDragIndex!=-2){
+                    const int index=std::exchange(g_volumeMixerDragIndex,-2);
+                    UpdateVolumeMixerSlider(index,GET_X_LPARAM(lParam));
+                    if(GetCapture()==hwnd)ReleaseCapture();
+                    g_layoutDirty=true; return 0;
+                }
+                if(g_volumeMixerButtonPressed){
+                    g_volumeMixerButtonPressed=false;
+                    const bool captured=GetCapture()==hwnd;
+                    if(captured)ReleaseCapture();
+                    const VolumeMixerHit clicked=g_volumeMixerHits.Hit(GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam));
+                    if(captured&&clicked.kind==VolumeMixerHitKind::Button){
+                        if(clicked.index==0){
+                            g_volumeMixerOpen.store(true,std::memory_order_relaxed);
+                            RefreshVolumeMixerSessions();
+                            std::lock_guard lock(g_stateMutex);
+                            g_state.volume.active=true; g_state.volume.deviceName=L"System audio";
+                            g_state.volume.expiresAt=NowSeconds()+3600.0;
+                        }else{
+                            g_volumeMixerOpen.store(false,std::memory_order_relaxed);
+                            g_volumeMixerSessions.clear();
+                            std::lock_guard lock(g_stateMutex);
+                            g_state.volume.active=false;
+                        }
+                        g_layoutDirty=true; TriggerNudge();
+                    }
+                    return 0;
+                }
                 if (g_quickControlsDrag != 0) {
                     const int slider = std::exchange(g_quickControlsDrag, 0);
                     UpdateQuickControlsSlider(slider,
@@ -36706,6 +36978,7 @@ DWORD WINAPI RenderThreadProc(void*) {
     double nextSystemPoll = 0.0;
     double nextBrightnessPoll = 0.0;
     double nextPrivacyPoll = 0.0;
+    double nextVolumeMixerRefresh = 0.0;
     bool wasManuallyHidden = false;
     bool wasAutoHiddenParked = false;
     bool parkedForFullscreen = false;
@@ -36892,7 +37165,8 @@ DWORD WINAPI RenderThreadProc(void*) {
                 AdvanceToast(now);
                 snapshot.notification = g_state.notification;
             }
-            if (g_state.volume.active && now >= g_state.volume.expiresAt) {
+            if (g_state.volume.active && now >= g_state.volume.expiresAt &&
+                !g_volumeMixerOpen.load(std::memory_order_relaxed)) {
                 g_state.volume.active = false;
                 snapshot.volume.active = false;
             }
@@ -37145,6 +37419,10 @@ DWORD WINAPI RenderThreadProc(void*) {
         if (frameSettings->brightness && !pollBusy && now >= nextBrightnessPoll) {
             UpdateBrightnessSnapshot();
             nextBrightnessPoll = now + 0.25;
+        }
+        if(g_volumeMixerOpen.load(std::memory_order_relaxed)&&!pollBusy&&now>=nextVolumeMixerRefresh){
+            RefreshVolumeMixerSessions();
+            nextVolumeMixerRefresh=now+1.5;
         }
 
         if (!pollBusy && !stripActive && now >= nextSystemPoll) {
