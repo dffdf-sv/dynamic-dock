@@ -8564,6 +8564,7 @@ struct LookupSnapshot {
     std::wstring body;       // definition / first sentences of the extract
     std::wstring example;    // dictionary example sentence, if any
     std::wstring source;     // "Dictionary" / "Wikipedia"
+    std::wstring sourceUrl;  // trusted article / dictionary entry URL
     double expiresAt = 0.0;
 };
 
@@ -8588,9 +8589,11 @@ namespace LookupLayout {
     constexpr float kCardPad = 9.0f;
     constexpr float kExampleGap = 5.0f;
     constexpr float kSimpleHeight = 54.0f;
-    constexpr float kMaxHeight = 300.0f;
+    constexpr float kMaxHeight = 560.0f;
     constexpr int kMaxBodyLines = 4;
+    constexpr int kExpandedBodyLineStep = 8;
     constexpr int kMaxExampleLines = 2;
+    constexpr float kActionRowH = 22.0f;
 
     // Search panel
     constexpr float kFieldTop = kPadTop;
@@ -8622,10 +8625,22 @@ struct LookupUiState {
     bool selectAll = false;
     int selected = 0;               // highlighted row
     double caretResetAt = 0.0;      // blink restarts on every edit
+    int expandedLines = 0;          // 0 = preview; each See more click reveals another chunk
     std::wstring clipboardQuery;    // clipboard suggestion captured when the panel opened
     HWND prevForeground = nullptr;  // window to hand focus back to
 };
 LookupUiState g_lookupUi;
+
+struct LookupActionHit {
+    float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+    bool active = false;
+    bool Contains(const MediaContentPoint& point) const {
+        return active && point.valid && point.x >= left && point.x <= right &&
+               point.y >= top && point.y <= bottom;
+    }
+};
+LookupActionHit g_lookupSeeMoreHit;
+LookupActionHit g_lookupSourceHit;
 
 enum class SongIdStatus {
     Listening,
@@ -19495,9 +19510,9 @@ constexpr double kMessageSeconds = kPanelIdleSeconds;
 constexpr size_t kRecentCapacity = 12;
 constexpr double kLoadingTimeoutSeconds = 30.0;  // upper bound for "Looking up..."
 constexpr size_t kMaxQueryChars = 80;            // longer text is never sent anywhere
-constexpr size_t kMaxBodyChars = 360;            // pre-cap on a definition
-constexpr size_t kMaxExtractSentences = 3;
-constexpr size_t kMaxExtractChars = 320;
+constexpr size_t kMaxBodyChars = 1200;           // pre-cap on a definition
+constexpr size_t kMaxExtractSentences = 12;
+constexpr size_t kMaxExtractChars = 1800;
 constexpr size_t kCacheCapacity = 40;
 
 struct Result {
@@ -19506,6 +19521,7 @@ struct Result {
     std::wstring body;
     std::wstring example;
     std::wstring source;
+    std::wstring sourceUrl;
 };
 
 // Failed means "could not get a real answer" (timeout, 429, 5xx, no network).
@@ -19829,6 +19845,7 @@ Outcome LookupDictionary(const std::wstring& word, Result* out) {
         r.example = L"\u201c" + ClipToChars(example, 200) + L"\u201d";
     }
     r.source = L"Dictionary";
+    r.sourceUrl = L"https://api.dictionaryapi.dev" + path;
     *out = std::move(r);
     return Outcome::Found;
 }
@@ -19878,6 +19895,10 @@ Outcome LookupWikipedia(const std::wstring& query, Result* out) {
         r.subtitle = CollapseWhitespace(JsonStringUnescape(descRaw));
         r.body = FirstSentences(extract, kMaxExtractSentences, kMaxExtractChars);
         r.source = L"Wikipedia";
+        std::wstring pageTitle = r.title;
+        std::replace(pageTitle.begin(), pageTitle.end(), L' ', L'_');
+        r.sourceUrl = L"https://en.wikipedia.org/wiki/" +
+                      AsciiToWide(UrlEncodeComponent(pageTitle));
         *out = std::move(r);
         return Outcome::Found;
     }
@@ -20053,6 +20074,8 @@ bool ParseWiktionaryEnglish(const std::string& body, const std::wstring& title, 
         r.example = L"\u201c" + ClipToChars(example, 200) + L"\u201d";
     }
     r.source = L"Wiktionary";
+    r.sourceUrl = L"https://en.wiktionary.org/wiki/" +
+                  AsciiToWide(UrlEncodeComponent(title));
     *out = std::move(r);
     return true;
 }
@@ -20122,6 +20145,7 @@ void FillSnapshot(LookupSnapshot& lk, const std::wstring& query, bool found, con
         lk.body = r->body;
         lk.example = r->example;
         lk.source = r->source;
+        lk.sourceUrl = r->sourceUrl;
         lk.expiresAt = now + kResultSeconds;
     } else {
         lk.status = LookupStatus::NoResult;
@@ -20271,6 +20295,7 @@ void SubmitLookup(const std::wstring& rawText) {
     ui.caret = query.size();
     ui.selectAll = false;
     ui.selected = 0;
+    ui.expandedLines = 0;
     ui.caretResetAt = now;
 
     LookupSnapshot snap;
@@ -20591,6 +20616,28 @@ bool HandleLookupClick(int x, int y) {
     TouchLookupPanel();
     if (!pt.valid) return true;
 
+    if (status == LookupStatus::Found) {
+        if (g_lookupSeeMoreHit.Contains(pt)) {
+            const int currentLines = ui.expandedLines > 0
+                ? ui.expandedLines : LookupLayout::kMaxBodyLines;
+            ui.expandedLines = currentLines + LookupLayout::kExpandedBodyLineStep;
+            TouchLookupPanel();
+            g_layoutDirty = true;
+            return true;
+        }
+        if (g_lookupSourceHit.Contains(pt)) {
+            std::wstring sourceUrl;
+            {
+                std::lock_guard lock(g_stateMutex);
+                sourceUrl = g_state.lookup.sourceUrl;
+            }
+            if (!sourceUrl.empty()) {
+                ShellExecuteW(nullptr, L"open", sourceUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            return true;
+        }
+    }
+
     if (status == LookupStatus::Search) {
         const bool header = LookupHasHeader(ui, rows);
         if (header && LookupHasRecentRows(rows) && LookupClearHitTest(pt)) {
@@ -20639,6 +20686,10 @@ LPCWSTR LookupCursorAt(int x, int y) {
     LookupStatus status = LookupStatus::Search;
     const std::vector<LookupRow> rows = CurrentLookupRows(&status);
     const MediaContentPoint pt = MediaContentFromClient(x, y);
+    if (status == LookupStatus::Found &&
+        (g_lookupSeeMoreHit.Contains(pt) || g_lookupSourceHit.Contains(pt))) {
+        return IDC_HAND;
+    }
     if (status == LookupStatus::Search) {
         const bool header = LookupHasHeader(g_lookupUi, rows);
         if ((header && LookupHasRecentRows(rows) && LookupClearHitTest(pt)) ||
@@ -32990,6 +33041,9 @@ class Renderer {
         if (!fit.example.empty()) {
             inner += LookupLayout::kExampleGap + fit.exampleH;
         }
+        if (fit.body != lk.body) {
+            inner += LookupLayout::kActionRowH;
+        }
         const float h = LookupLayout::kPadTop + LookupLayout::kTitleH * grow +
                         (lk.subtitle.empty() ? 2.0f : LookupLayout::kSubtitleH * grow) +
                         LookupLayout::kCardGap + inner + LookupLayout::kCardPad * 2.0f +
@@ -33112,7 +33166,8 @@ class Renderer {
     // built once per result instead of once per frame.
     const LookupFit& EnsureLookupFit(const LookupSnapshot& lk, const Settings& settings) {
         EnsureLookupFormats(settings);
-        const std::wstring key = lk.body + L"\x1F" + lk.example;
+        const std::wstring key = lk.body + L"\x1F" + lk.example +
+                                 L"\x1F" + std::to_wstring(g_lookupUi.expandedLines);
         if (lookupFit_.valid && lookupFit_.key == key) {
             return lookupFit_;
         }
@@ -33120,8 +33175,10 @@ class Renderer {
                             LookupLayout::kCardPad * 2.0f;
         LookupFit fit;
         fit.key = key;
+        const int bodyLines = g_lookupUi.expandedLines > 0
+            ? g_lookupUi.expandedLines : LookupLayout::kMaxBodyLines;
         fit.body = FitTextToLines(lk.body, lookupBodyFormat_.Get(), textW,
-                                  LookupLayout::kMaxBodyLines, &fit.bodyH);
+                                  bodyLines, &fit.bodyH);
         fit.example = FitTextToLines(lk.example, lookupExampleFormat_.Get(), textW,
                                      LookupLayout::kMaxExampleLines, &fit.exampleH);
         fit.valid = true;
@@ -33443,18 +33500,25 @@ class Renderer {
         const float right = rect.right - LookupLayout::kPadX;
         float y = rect.top + LookupLayout::kBelowField;
 
-        constexpr float kTagW = 74.0f;
+        constexpr float kTagW = 100.0f;
+        g_lookupSeeMoreHit = {};
+        g_lookupSourceHit = {};
         textBrush_->SetOpacity(0.97f);
         target_->DrawTextW(lk.title.c_str(), static_cast<UINT32>(lk.title.size()),
                            textFormat_.Get(), D2D1::RectF(left, y, right - kTagW - 6.0f, y + titleH),
                            textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         if (!lk.source.empty() && smallTextFormat_) {
+            const std::wstring sourceLabel = lk.sourceUrl.empty() ? lk.source : lk.source + L"  ↗";
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-            accentBrush_->SetOpacity(0.90f);
-            target_->DrawTextW(lk.source.c_str(), static_cast<UINT32>(lk.source.size()),
+            accentBrush_->SetOpacity(0.95f);
+            target_->DrawTextW(sourceLabel.c_str(), static_cast<UINT32>(sourceLabel.size()),
                                smallTextFormat_.Get(),
-                               D2D1::RectF(right - kTagW, y + 3.0f, right, y + titleH),
+                               D2D1::RectF(right - kTagW, y + 1.0f, right, y + titleH),
                                accentBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if (!lk.sourceUrl.empty()) {
+                g_lookupSourceHit = {right - rect.left - kTagW, y - rect.top,
+                                     right - rect.left, y + titleH - rect.top, true};
+            }
             accentBrush_->SetOpacity(1.0f);
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
@@ -33472,10 +33536,12 @@ class Renderer {
         }
         y += LookupLayout::kCardGap;
 
+        const bool showSeeMore = fit.body != lk.body;
         float inner = fit.bodyH;
         if (!fit.example.empty()) {
             inner += LookupLayout::kExampleGap + fit.exampleH;
         }
+        if (showSeeMore) inner += LookupLayout::kActionRowH;
         const float pad = LookupLayout::kCardPad;
         const D2D1_RECT_F card = D2D1::RectF(left, y, right, y + inner + pad * 2.0f);
         DrawCard(card, 10.0f);
@@ -33495,11 +33561,36 @@ class Renderer {
                                lookupExampleFormat_.Get(),
                                D2D1::RectF(card.left + pad, ty, card.right - pad, ty + fit.exampleH + 2.0f),
                                mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            ty += fit.exampleH;
+        }
+
+        if (showSeeMore) {
+            const D2D1_RECT_F button = D2D1::RectF(
+                card.right - pad - 86.0f, card.bottom - pad - 19.0f,
+                card.right - pad, card.bottom - pad);
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(button, 8.0f, 8.0f), raisedStrongBrush_.Get());
+            if (smallTextFormat_) {
+                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                accentBrush_->SetOpacity(0.98f);
+                const wchar_t* seeMore = L"See more  ↓";
+                target_->DrawTextW(seeMore, static_cast<UINT32>(wcslen(seeMore)),
+                                   smallTextFormat_.Get(), button, accentBrush_.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                accentBrush_->SetOpacity(1.0f);
+            }
+            g_lookupSeeMoreHit = {button.left - rect.left, button.top - rect.top,
+                                  button.right - rect.left, button.bottom - rect.top, true};
         }
     }
 
     void DrawLookup(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, double now) {
         const LookupSnapshot& lk = state.lookup;
+        g_lookupSeeMoreHit = {};
+        g_lookupSourceHit = {};
         const float h = rect.bottom - rect.top;
         const float w = rect.right - rect.left;
         if (h < 24.0f || w < 100.0f) return;
