@@ -47,7 +47,7 @@ npm run tauri -- dev
 
 Create a production frontend build with `npm run build`. Create Windows NSIS and MSI installers with `npm run tauri -- build`. The native helper is bundled as an application resource and launched by the Tauri settings app.
 
-The standalone C++ helper adapts the MIT Dynamic Island for Windows implementation. Its Windhawk metadata/loader lifecycle has been replaced with a normal Win32 executable entry point, a local JSON settings bridge, and a settings file watcher. Volume and brightness changes use matching Bloom-inspired side OSDs, and the expanded island includes Quick Controls shortcuts for Wi-Fi, Bluetooth, sound, display, focus and power. Closing the settings window leaves the island running in the Windows system tray; use the tray menu to reopen settings or quit.
+The standalone C++ helper adapts the MIT Dynamic Island for Windows implementation. Its Windhawk metadata/loader lifecycle has been replaced with a normal Win32 executable entry point, a local JSON settings bridge, and a settings file watcher. A permanently mounted volume slider sits on the left screen edge and a brightness slider sits on the right; both use black Bloom-inspired surfaces and native Windows controls where supported. The top Dynamic Island stays in its configured position. The expanded island includes Quick Controls shortcuts for Wi-Fi, Bluetooth, sound, display, focus and power. Closing the settings window leaves the island running in the Windows system tray; use the tray menu to reopen settings or quit.
 
 ## Publishing a GitHub Release
 
