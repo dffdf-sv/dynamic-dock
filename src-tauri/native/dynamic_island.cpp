@@ -23158,7 +23158,10 @@ class Renderer {
             height = std::min(height, kStageContentHeight * settings.sizeScale);
         }
 
-        const StageLayout stage = ComputeStageLayout(settings, width, height, (primary.kind == IslandKind::Volume || primary.kind == IslandKind::Brightness));
+        const bool sideOsd = primary.kind == IslandKind::Volume ||
+                              primary.kind == IslandKind::Brightness;
+        const float sideSlide = sideOsd ? SideOsdSlideOffset(state, primary.kind, now) : 0.0f;
+        const StageLayout stage = ComputeStageLayout(settings, width, height, sideOsd, sideSlide);
         const int pixelWidth = stage.width;
         const int pixelHeight = stage.height;
 
@@ -34028,12 +34031,12 @@ Activity ActivityForKind(IslandKind kind, const Settings& settings, const Shared
             activity.height = 58.0f;
             break;
         case IslandKind::Volume:
-            activity.width=g_volumeMixerOpen.load(std::memory_order_relaxed)?440.0f:300.0f;
-            activity.height=g_volumeMixerOpen.load(std::memory_order_relaxed)?350.0f:54.0f;
+            activity.width = g_volumeMixerOpen.load(std::memory_order_relaxed) ? 440.0f : 78.0f;
+            activity.height = g_volumeMixerOpen.load(std::memory_order_relaxed) ? 350.0f : 224.0f;
             break;
         case IslandKind::Brightness:
-            activity.width=300.0f;
-            activity.height=54.0f;
+            activity.width = 78.0f;
+            activity.height = 224.0f;
             break;
         case IslandKind::BatteryLow:
             activity.width = 290.0f;
@@ -37664,8 +37667,13 @@ DWORD WINAPI RenderThreadProc(void*) {
         // Pill rectangle in screen space, from the same layout Render() uses. The window
         // is a big fixed stage now, so its own rect says nothing about where the pill is.
         const bool flushTopNow = frameSettings->notchStyle || frameSettings->borderMergedMode;
+        const bool hoverSideOsd = primary.kind == IslandKind::Volume ||
+                                  primary.kind == IslandKind::Brightness;
+        const float hoverSideSlide = hoverSideOsd
+            ? SideOsdSlideOffset(snapshot, primary.kind, now) : 0.0f;
         const StageLayout hoverStage =
-            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value, (primary.kind == IslandKind::Volume || primary.kind == IslandKind::Brightness));
+            ComputeStageLayout(*frameSettings, widthSpring.value, heightSpring.value,
+                               hoverSideOsd, hoverSideSlide);
         const float hoverTop = hoverStage.pillTop +
             (flushTopNow ? std::max(0.0f, nudgeSpring.value) : nudgeSpring.value);
         RECT pillRect = {
