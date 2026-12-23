@@ -20266,14 +20266,34 @@ void SubmitLookup(const std::wstring& rawText) {
 
 void LaunchLookupApp(HWND hwnd, const LookupRow& row) {
     if (row.kind != LookupRowKind::App || row.launchTarget.empty()) return;
-    const std::wstring target = row.launchTarget;
+    const std::wstring parsingName = row.launchTarget;
     CloseLookupPanel(hwnd);
-    SHELLEXECUTEINFOW launch{sizeof(launch)};
-    launch.fMask = SEE_MASK_NOASYNC;
-    launch.lpVerb = L"open";
-    launch.lpFile = target.c_str();
-    launch.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&launch);
+
+    // AppsFolder parsing names are Shell namespace identities, not DOS paths.
+    // For example 7-Zip may be returned as ::{6D809377-...}\7-Zip\7zFM.exe.
+    PIDLIST_ABSOLUTE itemIdList = nullptr;
+    const HRESULT parsed = SHParseDisplayName(parsingName.c_str(), nullptr,
+                                               &itemIdList, 0, nullptr);
+    if (SUCCEEDED(parsed) && itemIdList) {
+        SHELLEXECUTEINFOW launch{sizeof(launch)};
+        launch.fMask = SEE_MASK_IDLIST | SEE_MASK_NOASYNC;
+        launch.lpVerb = L"open";
+        launch.lpIDList = itemIdList;
+        launch.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&launch);
+        ILFree(itemIdList);
+        return;
+    }
+
+    // Fallback for app aliases represented relative to the registered AppsFolder.
+    const std::wstring shellTarget =
+        parsingName.rfind(L"shell:", 0) == 0 ? parsingName : L"shell:AppsFolder\\" + parsingName;
+    SHELLEXECUTEINFOW fallback{sizeof(fallback)};
+    fallback.fMask = SEE_MASK_NOASYNC;
+    fallback.lpVerb = L"open";
+    fallback.lpFile = shellTarget.c_str();
+    fallback.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&fallback);
 }
 
 void SubmitLookupSelection(HWND hwnd) {
