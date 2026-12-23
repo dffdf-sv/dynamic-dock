@@ -24417,6 +24417,8 @@ class Renderer {
         boldTextFormat_ = nullptr;
         hugeTextFormat_ = nullptr;
         iconFormat_ = nullptr;
+        sideValueFormat_ = nullptr;
+        sideIconFormat_ = nullptr;
         mediaPlayIconFormat_ = nullptr;
         mediaNavIconFormat_ = nullptr;
         idleTextFormat_ = nullptr;
@@ -24454,6 +24456,9 @@ class Renderer {
         createFormat(smallFamily, defaultSmall,
                      DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 11.0f * ts, smallTextFormat_);
+        createFormat(smallFamily, defaultSmall,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 14.0f * ts, sideValueFormat_);
         createFormat(mainFamily, defaultDisplay,
                      DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
                      DWRITE_FONT_STRETCH_NORMAL, 18.0f * ts, clockFormat_);
@@ -24501,6 +24506,9 @@ class Renderer {
                 DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL, 16.0f, L"", &iconFormat_);
         }
+        createFormat(iconFontFamily, L"Segoe MDL2 Assets",
+                     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                     DWRITE_FONT_STRETCH_NORMAL, 29.0f, sideIconFormat_);
 
         HRESULT hrPlay = dwriteFactory_->CreateTextFormat(
             iconFontFamily, nullptr,
@@ -32536,34 +32544,28 @@ class Renderer {
 
         wchar_t value[12] = {};
         swprintf_s(value, L"%d", percent);
-        if (smallTextFormat_) {
-            const float previousFontSize = smallTextFormat_->GetFontSize();
-            smallTextFormat_->SetFontSize(std::max(previousFontSize, 14.0f));
-            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (sideValueFormat_) {
+            sideValueFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            sideValueFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             mutedBrush_->SetOpacity(0.82f * opacity);
-            target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
+            target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), sideValueFormat_.Get(),
                 D2D1::RectF(rect.left + 6.0f, rect.top + 5.0f,
                             rect.right - 6.0f, rect.top + 29.0f),
                 mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            smallTextFormat_->SetFontSize(previousFontSize);
-            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            sideValueFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            sideValueFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
-        if (iconFormat_) {
-            const float previousFontSize = iconFormat_->GetFontSize();
-            iconFormat_->SetFontSize(std::max(previousFontSize, 29.0f));
-            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (sideIconFormat_) {
+            sideIconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            sideIconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             textBrush_->SetOpacity(0.98f * opacity);
             const D2D1_RECT_F iconRect = D2D1::RectF(
                 cx - 21.0f, rect.bottom - 45.0f, cx + 21.0f, rect.bottom - 7.0f);
-            target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(),
+            target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), sideIconFormat_.Get(),
                                iconRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            iconFormat_->SetFontSize(previousFontSize);
-            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            sideIconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            sideIconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
 
         // Preserve the volume-mixer entry point as a subtle sliders button.
@@ -34713,6 +34715,8 @@ class Renderer {
     ComPtr<IDWriteTextFormat> hugeTextFormat_;
     ComPtr<IDWriteTextFormat> clockFormat_;
     ComPtr<IDWriteTextFormat> iconFormat_;
+    ComPtr<IDWriteTextFormat> sideValueFormat_;
+    ComPtr<IDWriteTextFormat> sideIconFormat_;
     ComPtr<IDWriteTextFormat> micOffFormat_;  // the collapsed island's red muted-mic glyph
     ComPtr<IDWriteTextFormat> mediaPlayIconFormat_;
     ComPtr<IDWriteTextFormat> mediaNavIconFormat_;
