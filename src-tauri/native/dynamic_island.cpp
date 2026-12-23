@@ -19217,7 +19217,7 @@ std::wstring LookupShellNameToWide(const STRRET& value, PCUITEMID_CHILD child) {
     if (!text || !*text) return {};
     const int length = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
     if (length <= 1) return {};
-    std::wstring result(static_cast<size_t>(length), L'\\0');
+    std::wstring result(static_cast<size_t>(length), L'\0');
     MultiByteToWideChar(CP_ACP, 0, text, -1, result.data(), length);
     result.resize(static_cast<size_t>(length - 1));
     return result;
@@ -33384,108 +33384,189 @@ class Renderer {
 
     // ── Song recognition card ────────────────────────────────────────────────
     void DrawSongId(const SharedState& state, D2D1_RECT_F rect, const Settings& settings, double now) {
-        (void)settings;
         const SongIdSnapshot& sid = state.songId;
         const float h = rect.bottom - rect.top;
-        if (h < 40.0f || rect.right - rect.left < 200.0f) return;
+        const float w = rect.right - rect.left;
+        if (h < 46.0f || w < 220.0f) return;
 
         const bool busy = sid.status == SongIdStatus::Listening || sid.status == SongIdStatus::Matching;
         const bool found = sid.status == SongIdStatus::Found;
+        const bool listening = sid.status == SongIdStatus::Listening;
+        const float badgeSize = h - 18.0f;
         const float cy = (rect.top + rect.bottom) * 0.5f;
-        const float badgeSz = h - 16.0f;
-        const D2D1_RECT_F badge = D2D1::RectF(rect.left + 14.0f, cy - badgeSz * 0.5f,
-                                              rect.left + 14.0f + badgeSz, cy + badgeSz * 0.5f);
-        const float br = badgeSz * 0.30f;
-        const D2D1_POINT_2F bc = D2D1::Point2F((badge.left + badge.right) * 0.5f, cy);
+        const D2D1_RECT_F badge = D2D1::RectF(
+            rect.left + 14.0f, cy - badgeSize * 0.5f,
+            rect.left + 14.0f + badgeSize, cy + badgeSize * 0.5f);
+        const float badgeRadius = badgeSize * 0.28f;
+        const D2D1_POINT_2F badgeCenter =
+            D2D1::Point2F((badge.left + badge.right) * 0.5f, cy);
 
+        // A subtle accent edge makes the recognition panel read as a dedicated card.
         if (raisedStrongBrush_) {
-            target_->FillRoundedRectangle(D2D1::RoundedRect(badge, br, br), raisedStrongBrush_.Get());
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(rect, std::min(22.0f, h * 0.24f), std::min(22.0f, h * 0.24f)),
+                raisedStrongBrush_.Get());
         }
+        accentBrush_->SetOpacity(found ? 0.26f : (busy ? 0.20f : 0.10f));
+        target_->DrawRoundedRectangle(
+            D2D1::RoundedRect(rect, std::min(22.0f, h * 0.24f), std::min(22.0f, h * 0.24f)),
+            accentBrush_.Get(), 1.0f);
+        accentBrush_->SetOpacity(1.0f);
 
+        // Album art becomes the visual anchor after a match; while listening, a
+        // compact animated equaliser makes the chosen audio source obvious.
+        if (raisedStrongBrush_) {
+            target_->FillRoundedRectangle(
+                D2D1::RoundedRect(badge, badgeRadius, badgeRadius), raisedStrongBrush_.Get());
+        }
         if (found && sid.cover) {
-            DrawRoundedBitmapPixels(*sid.cover, badge, br, songIdCoverBitmap_, songIdCoverGeneration_, 1.0f);
+            DrawRoundedBitmapPixels(*sid.cover, badge, badgeRadius,
+                                    songIdCoverBitmap_, songIdCoverGeneration_, 1.0f);
+            target_->DrawRoundedRectangle(D2D1::RoundedRect(badge, badgeRadius, badgeRadius),
+                                          textBrush_.Get(), 0.8f);
         } else if (busy) {
-            // Pulsing rings that breathe with the live input level.
             const float level = Clamp(sid.level, 0.0f, 1.0f);
-            target_->PushAxisAlignedClip(badge, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            for (int i = 0; i < 3; ++i) {
-                const float phase = static_cast<float>(std::fmod(now * 0.85 + i / 3.0, 1.0));
-                const float r = badgeSz * (0.16f + 0.40f * phase);
-                accentBrush_->SetOpacity(Clamp((1.0f - phase) * (0.30f + 0.60f * level), 0.0f, 1.0f));
-                target_->DrawEllipse(D2D1::Ellipse(bc, r, r), accentBrush_.Get(), 1.6f);
+            ComPtr<ID2D1SolidColorBrush> halo;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(
+                    WithAlpha(material_.accent, 0.14f + 0.18f * level), &halo)) && halo) {
+                target_->FillEllipse(D2D1::Ellipse(badgeCenter, badgeSize * 0.39f,
+                                                    badgeSize * 0.39f), halo.Get());
             }
-            const float dotR = badgeSz * (0.14f + 0.06f * level);
-            accentBrush_->SetOpacity(0.95f);
-            target_->FillEllipse(D2D1::Ellipse(bc, dotR, dotR), accentBrush_.Get());
+            for (int i = 0; i < 5; ++i) {
+                const float wave = 0.5f + 0.5f * static_cast<float>(
+                    std::sin(now * 7.2 + i * 0.92));
+                const float barHeight = badgeSize * (0.18f + 0.48f * wave * (0.35f + level * 0.65f));
+                const float barWidth = std::max(2.6f, badgeSize * 0.065f);
+                const float x = badgeCenter.x + (i - 2) * badgeSize * 0.15f;
+                const D2D1_RECT_F bar = D2D1::RectF(
+                    x - barWidth * 0.5f, cy - barHeight * 0.5f,
+                    x + barWidth * 0.5f, cy + barHeight * 0.5f);
+                accentBrush_->SetOpacity(0.50f + 0.50f * wave);
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(bar, barWidth * 0.5f, barWidth * 0.5f),
+                    accentBrush_.Get());
+            }
             accentBrush_->SetOpacity(1.0f);
-            target_->PopAxisAlignedClip();
-        } else if (iconFormat_) {
-            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            textBrush_->SetOpacity(found ? 0.95f : 0.50f);
-            target_->DrawTextW(L"\uE8D6", 1, iconFormat_.Get(), badge, textBrush_.Get(),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            textBrush_->SetOpacity(0.90f);
+        } else {
+            if (iconFormat_) {
+                iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                textBrush_->SetOpacity(0.68f);
+                target_->DrawTextW(L"\uE8D6", 1, iconFormat_.Get(), badge,
+                                   textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                textBrush_->SetOpacity(0.96f);
+            }
         }
 
-        const float tx = badge.right + 14.0f;
-        const float tr = rect.right - 14.0f;
+        const float tx = badge.right + 15.0f;
+        const float tr = rect.right - 16.0f;
+        const float contentWidth = std::max(30.0f, tr - tx);
+
+        auto drawChip = [&](const std::wstring& text, float rightEdge, float top,
+                            ID2D1SolidColorBrush* fill, ID2D1SolidColorBrush* ink) {
+            if (text.empty() || !smallTextFormat_) return;
+            DWRITE_TEXT_METRICS metrics{};
+            MakeLineLayout(text, smallTextFormat_.Get(), 220.0f, &metrics, true);
+            const float chipWidth = std::min(142.0f, metrics.widthIncludingTrailingWhitespace + 18.0f);
+            const D2D1_RECT_F chip = D2D1::RectF(
+                rightEdge - chipWidth, top, rightEdge, top + 22.0f);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(chip, 11.0f, 11.0f), fill);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            ink->SetOpacity(0.96f);
+            target_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()),
+                               smallTextFormat_.Get(), chip, ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            ink->SetOpacity(0.90f);
+        };
 
         if (found) {
-            // Hint names the configured click action (Modules.SongIdClickAction).
-            std::wstring hint = L"Shazam";
-            const bool canAct = settings.songIdClickAction != SongIdAction::OpenShazam || !sid.url.empty();
-            if (canAct) {
-                switch (settings.songIdClickAction) {
-                    case SongIdAction::SearchSpotify: hint += L"  \u00b7  ↗ Spotify"; break;
-                    case SongIdAction::SearchYouTubeMusic: hint += L"  \u00b7  ↗ YouTube Music"; break;
-                    case SongIdAction::SearchYouTube: hint += L"  \u00b7  ↗ YouTube"; break;
-                    case SongIdAction::CopyText: hint += L"  \u00b7  " + std::wstring(Loc(L"Copy")); break;
-                    case SongIdAction::OpenShazam:
-                    default: hint += L"  \u00b7  ↗ Shazam"; break;
-                }
+            std::wstring provider = L"OPEN SHAZAM";
+            switch (settings.songIdClickAction) {
+                case SongIdAction::SearchSpotify: provider = L"OPEN SPOTIFY"; break;
+                case SongIdAction::SearchYouTubeMusic: provider = L"YOUTUBE MUSIC"; break;
+                case SongIdAction::SearchYouTube: provider = L"OPEN YOUTUBE"; break;
+                case SongIdAction::CopyText: provider = L"COPY TRACK"; break;
+                case SongIdAction::OpenShazam:
+                default: break;
             }
-            mutedBrush_->SetOpacity(0.50f);
-            target_->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()), smallTextFormat_.Get(),
-                               D2D1::RectF(tx, cy - 27.0f, tr, cy - 12.0f), mutedBrush_.Get(),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            textBrush_->SetOpacity(0.96f);
-            DrawMarqueeText(sid.title, D2D1::RectF(tx, cy - 12.0f, tr, cy + 6.0f), textFormat_.Get(),
-                            textBrush_.Get(), now, 34.0f, marqueeSongTitleCache_);
-            mutedBrush_->SetOpacity(0.80f);
-            DrawMarqueeText(sid.artist, D2D1::RectF(tx, cy + 6.0f, tr, cy + 22.0f),
-                            smallTextFormat_.Get(), mutedBrush_.Get(), now, 28.0f,
-                            marqueeSongArtistCache_);
+            if (settings.songIdClickAction == SongIdAction::OpenShazam && sid.url.empty()) {
+                provider = L"TRACK FOUND";
+            }
+            drawChip(provider, tr, rect.top + 11.0f, raisedStrongBrush_.Get(), accentBrush_.Get());
+
+            mutedBrush_->SetOpacity(0.84f);
+            const std::wstring eyebrow = L"SONG IDENTIFIED";
+            target_->DrawTextW(eyebrow.c_str(), static_cast<UINT32>(eyebrow.size()),
+                               smallTextFormat_.Get(),
+                               D2D1::RectF(tx, rect.top + 13.0f, tr - 132.0f, rect.top + 29.0f),
+                               mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            const float titleRight = tr - 4.0f;
+            DrawMarqueeText(sid.title,
+                D2D1::RectF(tx, rect.top + 34.0f, titleRight, rect.top + 61.0f),
+                boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get(),
+                textBrush_.Get(), now, 30.0f, marqueeSongTitleCache_);
+            mutedBrush_->SetOpacity(0.84f);
+            DrawMarqueeText(sid.artist,
+                D2D1::RectF(tx, rect.top + 63.0f, titleRight, rect.bottom - 12.0f),
+                textFormat_.Get(), mutedBrush_.Get(), now, 26.0f, marqueeSongArtistCache_);
         } else {
-            std::wstring label = Loc(L"Song recognition");
-            std::wstring text;
-            if (busy) {
-                label += L"  ·  " + std::wstring(Loc(sid.micSource ? L"Microphone" : L"System audio"));
-                if (sid.status == SongIdStatus::Listening) {
-                    const int remaining = std::max(
-                        0, static_cast<int>(std::ceil(sid.listenSeconds - (now - sid.startedAt))));
-                    text = Loc(L"Listening…");
-                    if (remaining > 0) text += L"  " + std::to_wstring(remaining) + L"s";
-                } else {
-                    text = Loc(L"Matching…");
-                }
+            const std::wstring source = sid.micSource ? L"MICROPHONE" : L"PC AUDIO";
+            const std::wstring stateLabel = listening ? L"LISTENING NOW"
+                : sid.status == SongIdStatus::Matching ? L"IDENTIFYING TRACK" : L"SHAZAM";
+            drawChip(source, tr, rect.top + 11.0f, raisedStrongBrush_.Get(), accentBrush_.Get());
+
+            mutedBrush_->SetOpacity(0.82f);
+            target_->DrawTextW(stateLabel.c_str(), static_cast<UINT32>(stateLabel.size()),
+                               smallTextFormat_.Get(),
+                               D2D1::RectF(tx, rect.top + 13.0f, tr - 112.0f, rect.top + 29.0f),
+                               mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            std::wstring mainText;
+            if (listening) {
+                mainText = L"Listening for music";
+            } else if (sid.status == SongIdStatus::Matching) {
+                mainText = L"Matching your audio…";
+            } else if (sid.status == SongIdStatus::NoMatch) {
+                mainText = L"No match found";
+            } else if (sid.status == SongIdStatus::NoAudio) {
+                mainText = L"No audio detected";
             } else {
-                text = sid.message;
+                mainText = sid.message.empty() ? L"Song recognition failed" : sid.message;
+            }
+            textBrush_->SetOpacity(0.98f);
+            DrawMarqueeText(mainText,
+                D2D1::RectF(tx, rect.top + 35.0f, tr, rect.top + 60.0f),
+                boldTextFormat_ ? boldTextFormat_.Get() : textFormat_.Get(),
+                textBrush_.Get(), now, 30.0f, marqueeSongTitleCache_);
+
+            std::wstring detail;
+            if (listening) {
+                const int remaining = std::max(
+                    0, static_cast<int>(std::ceil(sid.listenSeconds - (now - sid.startedAt))));
+                detail = remaining > 0
+                    ? L"Capturing audio  ·  " + std::to_wstring(remaining) + L"s remaining"
+                    : L"Finishing audio capture…";
+            } else if (sid.status == SongIdStatus::Matching) {
+                detail = L"Checking the audio fingerprint";
+            } else {
+                detail = sid.message;
+            }
+            if (!detail.empty()) {
+                mutedBrush_->SetOpacity(0.70f);
+                DrawMarqueeText(detail,
+                    D2D1::RectF(tx, rect.top + 63.0f, tr, rect.top + 80.0f),
+                    smallTextFormat_.Get(), mutedBrush_.Get(), now, 24.0f,
+                    marqueeSongArtistCache_);
             }
 
-            mutedBrush_->SetOpacity(0.50f);
-            target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), smallTextFormat_.Get(),
-                               D2D1::RectF(tx, cy - 18.0f, tr, cy - 4.0f), mutedBrush_.Get(),
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            textBrush_->SetOpacity(0.95f);
-            DrawMarqueeText(text, D2D1::RectF(tx, cy - 4.0f, tr, cy + 12.0f), textFormat_.Get(),
-                            textBrush_.Get(), now, 34.0f, marqueeSongTitleCache_);
-
             if (busy) {
-                const D2D1_RECT_F track = D2D1::RectF(tx, cy + 15.0f, tr, cy + 19.0f);
-                if (sid.status == SongIdStatus::Listening) {
+                const D2D1_RECT_F track = D2D1::RectF(tx, rect.bottom - 9.0f, tr, rect.bottom - 5.0f);
+                if (listening) {
                     const float progress = sid.listenSeconds > 0.1f
                         ? Clamp(static_cast<float>((now - sid.startedAt) / sid.listenSeconds), 0.0f, 1.0f)
                         : 0.0f;
@@ -33496,22 +33577,25 @@ class Renderer {
                                                       raisedStrongBrush_.Get());
                     }
                     const float tw = tr - tx;
-                    const float seg = tw * 0.32f;
-                    const float ph = static_cast<float>(std::fmod(now, 1.0));
-                    const float x0 = tx - seg + (tw + seg) * ph;
-                    const D2D1_RECT_F part = D2D1::RectF(std::max(tx, x0), track.top,
-                                                         std::min(tr, x0 + seg), track.bottom);
+                    const float seg = tw * 0.30f;
+                    const float phase = static_cast<float>(std::fmod(now * 0.95, 1.0));
+                    const float x0 = tx - seg + (tw + seg) * phase;
+                    const D2D1_RECT_F part = D2D1::RectF(
+                        std::max(tx, x0), track.top, std::min(tr, x0 + seg), track.bottom);
                     if (part.right > part.left) {
-                        if (ID2D1SolidColorBrush* b = AcquireBrush(WithAlpha(material_.accent, 0.95f))) {
-                            target_->FillRoundedRectangle(D2D1::RoundedRect(part, 2.0f, 2.0f), b);
+                        if (ID2D1SolidColorBrush* brush =
+                                AcquireBrush(WithAlpha(material_.accent, 0.95f))) {
+                            target_->FillRoundedRectangle(
+                                D2D1::RoundedRect(part, 2.0f, 2.0f), brush);
                         }
                     }
                 }
             }
         }
 
-        textBrush_->SetOpacity(0.90f);
-        mutedBrush_->SetOpacity(0.58f);
+        textBrush_->SetOpacity(0.96f);
+        mutedBrush_->SetOpacity(0.75f);
+        accentBrush_->SetOpacity(1.0f);
     }
 
     void DrawBattery(const SharedState& state, D2D1_RECT_F rect) {
@@ -33929,11 +34013,15 @@ Activity ActivityForKind(IslandKind kind, const Settings& settings, const Shared
             break;
         case IslandKind::SongId:
             if (state.songId.status == SongIdStatus::Found) {
-                activity.width = 380.0f;
-                activity.height = 78.0f;
+                activity.width = 440.0f;
+                activity.height = 104.0f;
+            } else if (state.songId.status == SongIdStatus::Listening ||
+                       state.songId.status == SongIdStatus::Matching) {
+                activity.width = 420.0f;
+                activity.height = 96.0f;
             } else {
-                activity.width = 310.0f;
-                activity.height = 58.0f;
+                activity.width = 380.0f;
+                activity.height = 82.0f;
             }
             break;
         case IslandKind::Idle:
