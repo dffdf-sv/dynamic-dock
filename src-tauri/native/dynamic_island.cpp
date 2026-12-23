@@ -9103,6 +9103,14 @@ int g_lastBrightness = -1;
 BYTE g_brightnessPowerSource = 255;  // ACLineStatus of the previous sample
 std::atomic<double> g_lastNudgeTime = 0.0;
 std::atomic<double> g_lastLyricsViewTime = 0.0;
+std::atomic<double> g_volumeSideShownAt{0.0};
+std::atomic<double> g_volumeSideVisibleUntil{0.0};
+std::atomic<double> g_brightnessSideShownAt{0.0};
+std::atomic<double> g_brightnessSideVisibleUntil{0.0};
+
+constexpr double kMountedSideControlVisibleSeconds = 5.0;
+constexpr double kMountedSideControlFadeInSeconds = 0.16;
+constexpr double kMountedSideControlFadeOutSeconds = 0.24;
 
 std::mutex g_bluetoothBatteryCacheMutex;
 std::unordered_map<std::wstring, int> g_bluetoothBatteryCache;  // Bluetooth device Id -> last known battery percent (-1 = never learned)
@@ -9267,6 +9275,28 @@ double NowSeconds() {
     using clock = std::chrono::steady_clock;
     static const auto start = clock::now();
     return std::chrono::duration<double>(clock::now() - start).count();
+}
+
+void WakeMountedSideControl(std::atomic<double>& shownAt,
+                            std::atomic<double>& visibleUntil) {
+    const double now = NowSeconds();
+    shownAt.store(now, std::memory_order_relaxed);
+    visibleUntil.store(now + kMountedSideControlVisibleSeconds, std::memory_order_relaxed);
+    g_layoutDirty = true;
+    // This wakes the renderer if it has parked the transparent overlay after
+    // the main island auto-hid. It does not nudge or reposition the island.
+    if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_LAYOUT_CHANGED, 0, 0);
+}
+
+float MountedSideControlOpacity(double now,
+                                const std::atomic<double>& shownAt,
+                                const std::atomic<double>& visibleUntil) {
+    const double start = shownAt.load(std::memory_order_relaxed);
+    const double end = visibleUntil.load(std::memory_order_relaxed);
+    if (end <= start || now >= end) return 0.0f;
+    const double fadeIn = std::clamp((now - start) / kMountedSideControlFadeInSeconds, 0.0, 1.0);
+    const double fadeOut = std::clamp((end - now) / kMountedSideControlFadeOutSeconds, 0.0, 1.0);
+    return static_cast<float>(fadeIn * fadeOut);
 }
 
 float Clamp(float v, float lo, float hi) {
@@ -12327,9 +12357,9 @@ constexpr float kStageContentWidth = 880.0f;   // content px, multiplied by size
 constexpr float kStageContentHeight = 320.0f;
 
 // Permanently mounted screen-edge controls, measured in device-independent pixels.
-constexpr float kMountedSideControlWidth = 78.0f;
-constexpr float kMountedSideControlHeight = 224.0f;
-constexpr float kMountedSideControlInset = 12.0f;
+constexpr float kMountedSideControlWidth = 90.0f;
+constexpr float kMountedSideControlHeight = 256.0f;
+constexpr float kMountedSideControlInset = 14.0f;
 
 // Set to false to force a full repaint every frame (useful if you ever see ghosting).
 constexpr bool kUseDirtyRect = true;
@@ -17707,10 +17737,11 @@ static void GetNetworkUsage(float& outUpMbps, float& outDownMbps) {
 void ApplyVolumeReading(float level, bool muted, bool canSurface) {
     (void)canSurface;
     const int percent = ClampInt(static_cast<int>(level * 100.0f + 0.5f), 0, 100);
+    bool changed = false;
     {
         std::lock_guard lock(g_stateMutex);
-        const bool changed = percent != g_state.system.volumePercent ||
-                             muted != g_state.system.volumeMuted;
+        changed = percent != g_state.system.volumePercent ||
+                  muted != g_state.system.volumeMuted;
         g_state.system.volumePercent = percent;
         g_state.system.volumeMuted = muted;
         g_state.muted = muted;
@@ -17719,6 +17750,9 @@ void ApplyVolumeReading(float level, bool muted, bool canSurface) {
         g_state.volume.muted = muted;
         g_state.volume.deviceName = L"System audio";
         if (changed) g_layoutDirty = true;
+    }
+    if (changed && CurrentSettings()->volume) {
+        WakeMountedSideControl(g_volumeSideShownAt, g_volumeSideVisibleUntil);
     }
 }
 
@@ -18213,17 +18247,16 @@ void UpdateBrightnessSnapshot() {
     std::lock_guard lock(g_stateMutex);
     // Plugging in or unplugging swaps between the AC and battery levels, which is
     // not the user moving the slider, so that sample only resets the baseline.
+    const bool firstSample = !g_brightnessInitialized;
     const bool changed = g_brightnessInitialized && level != g_lastBrightness &&
                          power.ACLineStatus == g_brightnessPowerSource;
-    // Keep the Quick Controls slider in sync even on the initial baseline sample;
-    // only an actual user change surfaces the temporary side OSD.
     g_state.brightness.percent = level;
-    if (changed && CurrentSettings()->brightness) {
-        g_layoutDirty = true;
-    }
     g_lastBrightness = level;
     g_brightnessPowerSource = power.ACLineStatus;
     g_brightnessInitialized = true;
+    if ((firstSample || changed) && CurrentSettings()->brightness) {
+        WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+    }
 }
 
 // Quick Controls radio state. Radio changes run on worker threads: Radio's
@@ -23348,7 +23381,7 @@ class Renderer {
 
         // Both controls stay mounted at the physical screen edges. They are
         // painted independently of the top island's current activity or visibility.
-        DrawMountedSideControls(state, settings, pixelWidth, pixelHeight);
+        DrawMountedSideControls(state, settings, pixelWidth, pixelHeight, now);
 
         target_->PopAxisAlignedClip();
         hr = target_->EndDraw();
@@ -31807,25 +31840,28 @@ class Renderer {
     }
 
     void DrawSideLevelOsd(D2D1_RECT_F rect, const wchar_t* glyph, int percent,
-                          bool muted, bool showMixerButton) {
+                          bool muted, bool showMixerButton, float opacity = 1.0f) {
         const float width = rect.right - rect.left;
         const float height = rect.bottom - rect.top;
         if (width < 56.0f || height < 140.0f) return;
-        const float radius = std::min(width * 0.5f, 34.0f);
+        opacity = Clamp(opacity, 0.0f, 1.0f);
+        if (opacity <= 0.005f) return;
+        const float radius = std::min(width * 0.5f, 38.0f);
         const float cx = (rect.left + rect.right) * 0.5f;
 
         // The black island surface is supplied by DrawPillSurface. Draw a clean
         // vertical track and fill from the bottom, matching Windows' edge OSD.
-        // Shorter track with more breathing room above and below the fill.
-        const float trackTop = rect.top + 49.0f;
-        const float trackBottom = rect.bottom - 73.0f;
-        const float trackWidth = 8.0f;
+        // The taller housing gives the track more usable travel.
+        const float trackTop = rect.top + 56.0f;
+        const float trackBottom = rect.bottom - 79.0f;
+        const float trackWidth = 9.0f;
         const D2D1_RECT_F track = D2D1::RectF(
             cx - trackWidth * 0.5f, trackTop, cx + trackWidth * 0.5f, trackBottom);
         ComPtr<ID2D1SolidColorBrush> trackBrush, fillBrush;
-        target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f), &trackBrush);
         target_->CreateSolidColorBrush(
-            D2D1::ColorF(1.0f, 1.0f, 1.0f, muted ? 0.42f : 0.96f), &fillBrush);
+            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f * opacity), &trackBrush);
+        target_->CreateSolidColorBrush(
+            D2D1::ColorF(1.0f, 1.0f, 1.0f, (muted ? 0.42f : 0.96f) * opacity), &fillBrush);
         if (trackBrush) {
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(track, trackWidth * 0.5f, trackWidth * 0.5f), trackBrush.Get());
@@ -31843,7 +31879,7 @@ class Renderer {
         // Capture presses across the whole centre lane, not just the 8px painted
         // track. This makes the side OSD feel like a draggable Windows slider.
         const D2D1_RECT_F sliderHit = D2D1::RectF(
-            cx - 18.0f, trackTop - 7.0f, cx + 18.0f, trackBottom + 7.0f);
+            cx - 21.0f, trackTop - 8.0f, cx + 21.0f, trackBottom + 8.0f);
         D2D1_MATRIX_3X2_F sliderTransform;
         target_->GetTransform(&sliderTransform);
         g_frameVolumeMixerHits.Add(
@@ -31858,6 +31894,7 @@ class Renderer {
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             mutedBrush_->SetOpacity(0.76f);
+            mutedBrush_->SetOpacity(0.76f * opacity);
             target_->DrawTextW(value, static_cast<UINT32>(wcslen(value)), smallTextFormat_.Get(),
                 D2D1::RectF(rect.left + 8.0f, rect.top + 9.0f,
                             rect.right - 8.0f, rect.top + 29.0f),
@@ -31869,9 +31906,9 @@ class Renderer {
         if (iconFormat_) {
             iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            textBrush_->SetOpacity(0.96f);
+            textBrush_->SetOpacity(0.96f * opacity);
             const D2D1_RECT_F iconRect = D2D1::RectF(
-                cx - 16.0f, rect.bottom - 43.0f, cx + 16.0f, rect.bottom - 11.0f);
+                cx - 18.0f, rect.bottom - 48.0f, cx + 18.0f, rect.bottom - 12.0f);
             target_->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), iconFormat_.Get(),
                                iconRect, textBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -31884,7 +31921,8 @@ class Renderer {
                 rect.right - 30.0f, rect.top + 7.0f, rect.right - 6.0f, rect.top + 31.0f);
             const float by = (button.top + button.bottom) * 0.5f;
             ComPtr<ID2D1SolidColorBrush> buttonBrush;
-            target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f), &buttonBrush);
+            target_->CreateSolidColorBrush(
+                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f * opacity), &buttonBrush);
             if (buttonBrush) {
                 target_->FillRoundedRectangle(D2D1::RoundedRect(button, 8.0f, 8.0f),
                                               buttonBrush.Get());
@@ -31913,33 +31951,41 @@ class Renderer {
     }
 
     void DrawMountedSideControls(const SharedState& state, const Settings& settings,
-                                 int stageWidth, int stageHeight) {
+                                 int stageWidth, int stageHeight, double now) {
         const float panelHeight = std::min(kMountedSideControlHeight,
             std::max(140.0f, static_cast<float>(stageHeight) - 24.0f));
         const float panelTop = (static_cast<float>(stageHeight) - panelHeight) * 0.5f;
         const float panelWidth = kMountedSideControlWidth;
-        ID2D1SolidColorBrush* black = AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
 
-        if (settings.volume && g_endpointVolume.Get()) {
+        const float volumeOpacity = settings.volume && g_endpointVolume.Get()
+            ? MountedSideControlOpacity(now, g_volumeSideShownAt, g_volumeSideVisibleUntil) : 0.0f;
+        if (volumeOpacity > 0.005f) {
             const D2D1_RECT_F rect = D2D1::RectF(
                 kMountedSideControlInset, panelTop,
                 kMountedSideControlInset + panelWidth, panelTop + panelHeight);
-            if (black) target_->FillRoundedRectangle(
-                D2D1::RoundedRect(rect, 30.0f, 30.0f), black);
+            if (ID2D1SolidColorBrush* black =
+                    AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, volumeOpacity))) {
+                target_->FillRoundedRectangle(D2D1::RoundedRect(rect, 34.0f, 34.0f), black);
+            }
             const bool muted = state.system.volumeMuted || state.system.volumePercent == 0;
             const wchar_t* glyph = muted ? L"\uE74F"
                 : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
-            DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true);
+            DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true, volumeOpacity);
         }
 
-        if (settings.brightness && g_brightnessInitialized) {
+        const float brightnessOpacity = settings.brightness && g_brightnessInitialized
+            ? MountedSideControlOpacity(now, g_brightnessSideShownAt, g_brightnessSideVisibleUntil) : 0.0f;
+        if (brightnessOpacity > 0.005f) {
             const float panelLeft = static_cast<float>(stageWidth) -
                                     kMountedSideControlInset - panelWidth;
             const D2D1_RECT_F rect = D2D1::RectF(
                 panelLeft, panelTop, panelLeft + panelWidth, panelTop + panelHeight);
-            if (black) target_->FillRoundedRectangle(
-                D2D1::RoundedRect(rect, 30.0f, 30.0f), black);
-            DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false);
+            if (ID2D1SolidColorBrush* black =
+                    AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, brightnessOpacity))) {
+                target_->FillRoundedRectangle(D2D1::RoundedRect(rect, 34.0f, 34.0f), black);
+            }
+            DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false,
+                             brightnessOpacity);
         }
     }
 
@@ -36380,6 +36426,13 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
 
         case WM_APP_LAYOUT_CHANGED:
+            // A key change can wake a side slider while the main island is
+            // parked. Re-show the transparent surface without nudging the island.
+            if (g_autoHiddenParked.load(std::memory_order_relaxed) &&
+                (NowSeconds() < g_volumeSideVisibleUntil.load(std::memory_order_relaxed) ||
+                 NowSeconds() < g_brightnessSideVisibleUntil.load(std::memory_order_relaxed))) {
+                g_autoHiddenParked = false;
+            }
             g_layoutDirty = true;
             return 0;
 
@@ -37928,7 +37981,26 @@ DWORD WINAPI RenderThreadProc(void*) {
             hover = true;
         }
 
+        const float volumeSideOpacity =
+            frameSettings->volume && g_endpointVolume.Get()
+                ? MountedSideControlOpacity(now, g_volumeSideShownAt, g_volumeSideVisibleUntil)
+                : 0.0f;
+        const float brightnessSideOpacity =
+            frameSettings->brightness && g_brightnessInitialized
+                ? MountedSideControlOpacity(now, g_brightnessSideShownAt, g_brightnessSideVisibleUntil)
+                : 0.0f;
+        const bool sideControlsVisible =
+            volumeSideOpacity > 0.005f || brightnessSideOpacity > 0.005f;
+        static float previousVolumeSideOpacity = -1.0f;
+        static float previousBrightnessSideOpacity = -1.0f;
+
         bool needsRender = false;
+        if (std::fabs(volumeSideOpacity - previousVolumeSideOpacity) > 0.001f ||
+            std::fabs(brightnessSideOpacity - previousBrightnessSideOpacity) > 0.001f) {
+            needsRender = true;
+            previousVolumeSideOpacity = volumeSideOpacity;
+            previousBrightnessSideOpacity = brightnessSideOpacity;
+        }
 
         if (!hover && g_clickExpanded.load()) {
             g_clickExpanded = false;
@@ -38646,7 +38718,7 @@ DWORD WINAPI RenderThreadProc(void*) {
         // Only parks once the collapse animation has actually settled at 0,
         // so the shrink still animates before we cut over to OS-hidden.
         const bool wantsAutoHiddenPark =
-            !g_manuallyHidden.load() && !pinned && !isHoverExpanded &&
+            !g_manuallyHidden.load() && !pinned && !isHoverExpanded && !sideControlsVisible &&
             (!isTransientAlert || appListSuppressed || (fullscreenSuppressed && recentTrackChange)) &&
             (!privacyActive || appListSuppressed) && (isHidden || fullscreenSuppressed) &&
             widthSpring.value < 0.5f && heightSpring.value < 0.5f &&
