@@ -8196,13 +8196,15 @@ struct VolumeSnapshot {
     int percent = 0;
     bool muted = false;
     std::wstring deviceName;
+    double startedAt = 0.0;
     double expiresAt = 0.0;
-    float displayPercent = 0.0f;  // animated bar level, set only on the render loop's snapshot copy
+    float displayPercent = 0.0f;
 };
 
 struct BrightnessSnapshot {
     bool active = false;
     int percent = 0;
+    double startedAt = 0.0;
     double expiresAt = 0.0;
 };
 
@@ -12324,7 +12326,8 @@ inline bool UsesFixedStage(const Settings&) {
     return true;
 }
 
-StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH, bool sideOsd = false) {
+StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pillH,
+                                bool sideOsd = false, float sideSlideOffset = 0.0f) {
     StageLayout s;
     const bool flushTop = settings.notchStyle || settings.borderMergedMode;
     pillW = std::max(pillW, 0.0f);
@@ -12345,11 +12348,18 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     s.width = static_cast<int>(std::ceil(kStageContentWidth * settings.sizeScale + kRenderPadX * 2.0f));
     s.height = static_cast<int>(std::ceil(kStageContentHeight * settings.sizeScale + kRenderPadY * 2.0f));
 
-    // System level alerts use compact side OSDs, vertically centred at the right edge.
-    // The main island and all other activity pills retain their configured anchor.
+    // System alerts use compact side OSDs at the configured screen edge. The slide
+    // offset is mirrored so left and right alerts enter from their own screen edges.
     if (sideOsd) {
-        s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
-        s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW;
+        const bool leftSide = settings.position == Position::TopLeft ||
+                              settings.position == Position::BottomLeft;
+        if (leftSide) {
+            s.origin.x = work.left + 16 - static_cast<int>(kRenderPadX);
+            s.pillLeft = kRenderPadX - sideSlideOffset;
+        } else {
+            s.origin.x = work.right - 16 + static_cast<int>(kRenderPadX) - s.width;
+            s.pillLeft = static_cast<float>(s.width) - kRenderPadX - pillW + sideSlideOffset;
+        }
         s.origin.y = work.top + (work.bottom - work.top - s.height) / 2;
         s.pillTop = (static_cast<float>(s.height) - pillH) * 0.5f;
     } else {
@@ -12384,6 +12394,32 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     s.origin.x += settings.offsetX;
     return s;
 }
+float SideOsdSlideOffset(const SharedState& state, IslandKind kind, double now) {
+    double startedAt = 0.0;
+    double expiresAt = 0.0;
+    if (kind == IslandKind::Volume) {
+        startedAt = state.volume.startedAt;
+        expiresAt = state.volume.expiresAt;
+    } else if (kind == IslandKind::Brightness) {
+        startedAt = state.brightness.startedAt;
+        expiresAt = state.brightness.expiresAt;
+    } else {
+        return 0.0f;
+    }
+    const auto ease = [](double value) {
+        const double t = std::clamp(value, 0.0, 1.0);
+        return static_cast<float>(t * t * (3.0 - 2.0 * t));
+    };
+    constexpr double kEnterSeconds = 0.22;
+    constexpr double kExitSeconds = 0.18;
+    const float entering = startedAt > 0.0
+        ? 1.0f - ease((now - startedAt) / kEnterSeconds) : 0.0f;
+    const double remaining = expiresAt - now;
+    const float leaving = remaining < kExitSeconds
+        ? 1.0f - ease(remaining / kExitSeconds) : 0.0f;
+    return 58.0f * std::max(entering, leaving);
+}
+
 
 // z-order / owner / backdrop-region upkeep only. Position and size are NOT touched
 // here: UpdateLayeredWindow sets them together with the new pixels, so the window
@@ -17718,12 +17754,14 @@ void ApplyVolumeReading(float level, bool muted, bool canSurface) {
             g_state.volume.muted = muted;
             g_state.volume.deviceName = L"System audio";
         } else if (canSurface && changed && flyoutEnabled) {
-            surfaced = !g_state.volume.active;
+            const double eventNow = NowSeconds();
+            surfaced = !g_state.volume.active || eventNow >= g_state.volume.expiresAt;
+            if (surfaced) g_state.volume.startedAt = eventNow;
             g_state.volume.active = true;
             g_state.volume.percent = percent;
             g_state.volume.muted = muted;
             g_state.volume.deviceName = L"System audio";
-            g_state.volume.expiresAt = NowSeconds() + 1.8;
+            g_state.volume.expiresAt = eventNow + 1.8;
         }
     }
 
@@ -18230,8 +18268,12 @@ void UpdateBrightnessSnapshot() {
     // only an actual user change surfaces the temporary side OSD.
     g_state.brightness.percent = level;
     if (changed && CurrentSettings()->brightness) {
+        const double eventNow = NowSeconds();
+        if (!g_state.brightness.active || eventNow >= g_state.brightness.expiresAt) {
+            g_state.brightness.startedAt = eventNow;
+        }
         g_state.brightness.active = true;
-        g_state.brightness.expiresAt = NowSeconds() + 1.8;
+        g_state.brightness.expiresAt = eventNow + 1.8;
         TriggerNudge();
     }
     g_lastBrightness = level;
