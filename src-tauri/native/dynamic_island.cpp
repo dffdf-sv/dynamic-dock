@@ -20165,6 +20165,65 @@ std::wstring LookupTypedQuery(const LookupUiState& ui) {
     return ui.text.substr(a, b - a + 1);
 }
 
+std::vector<LookupRow> BuildLookupActionRows(const LookupRow& parent) {
+    std::vector<LookupRow> actions;
+    auto add = [&](int id, const wchar_t* label, const wchar_t* detail) {
+        LookupRow row;
+        row.kind = LookupRowKind::QuickAction;
+        row.actionId = id;
+        row.label = label;
+        row.detail = detail;
+        row.query = parent.query;
+        row.launchTarget = parent.launchTarget;
+        row.appExecutablePath = parent.appExecutablePath;
+        row.appParsingName = parent.appParsingName;
+        actions.push_back(std::move(row));
+    };
+    switch (parent.kind) {
+        case LookupRowKind::File:
+            add(2, L"Quick Look", L"Preview without opening");
+            add(1, L"Open", L"Open with the default app");
+            add(3, L"Copy path", L"Copy the full file location");
+            add(4, L"Show in folder", L"Open File Explorer at this file");
+            break;
+        case LookupRowKind::App:
+            add(5, L"Open app", L"Launch this application");
+            if (!parent.appExecutablePath.empty()) add(6, L"Open file location", L"Show the app executable");
+            break;
+        case LookupRowKind::AppRecent:
+            add(7, L"Open saved site", L"Connect using WinSCP");
+            break;
+        case LookupRowKind::Setting:
+        case LookupRowKind::SearchScope:
+            add(9, L"Open", L"Open this Windows search or settings page");
+            break;
+        case LookupRowKind::Calculator:
+            add(8, L"Copy result", L"Copy the calculated value");
+            add(17, L"Copy expression", L"Copy the original calculation");
+            break;
+        default:
+            add(18, L"Look up information", L"Use dictionary and Wikipedia sources");
+            add(10, L"Search Google", L"Search the web for this query");
+            add(11, L"Search emails", L"Search Windows-indexed email");
+            add(12, L"Search calendar", L"Search Windows-indexed events");
+            add(13, L"Search contacts", L"Search Windows-indexed contacts");
+            add(14, L"Start Focus session", L"Open the Windows Clock focus timer");
+            add(15, L"Set an alarm", L"Open Windows Clock alarms");
+            add(16, L"Compose email", L"Create a new email draft");
+            add(19, L"Create calendar event", L"Open a new calendar event");
+            break;
+    }
+    return actions;
+}
+
+std::vector<LookupRow> BuildLookupVisibleRows(const std::vector<LookupRecent>& recents,
+                                              const LookupUiState& ui) {
+    if (!ui.actionsOpen) return BuildLookupRows(recents, ui);
+    const std::vector<LookupRow> base = BuildLookupRows(recents, ui);
+    if (ui.actionParentIndex < 0 || static_cast<size_t>(ui.actionParentIndex) >= base.size()) return {};
+    return BuildLookupActionRows(base[static_cast<size_t>(ui.actionParentIndex)]);
+}
+
 std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
                                        const LookupUiState& ui) {
     std::vector<LookupRow> rows;
@@ -20358,7 +20417,7 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
 
 // The "Recent / Clear" header only exists while the box is empty.
 inline bool LookupHasHeader(const LookupUiState& ui, const std::vector<LookupRow>& rows) {
-    return !rows.empty() && LookupTypedQuery(ui).empty();
+    return !ui.actionsOpen && !rows.empty() && LookupTypedQuery(ui).empty();
 }
 
 inline bool LookupHasRecentRows(const std::vector<LookupRow>& rows) {
@@ -21163,7 +21222,7 @@ void TouchLookupPanel() {
 std::vector<LookupRow> CurrentLookupRows(LookupStatus* status) {
     std::lock_guard lock(g_stateMutex);
     if (status) *status = g_state.lookup.status;
-    return BuildLookupRows(g_state.lookupRecent, g_lookupUi);
+    return BuildLookupVisibleRows(g_state.lookupRecent, g_lookupUi);
 }
 
 void ForceForeground(HWND hwnd) {
@@ -21413,7 +21472,14 @@ void SubmitLookupSelection(HWND hwnd) {
     if (status == LookupStatus::Search && !rows.empty()) {
         const int idx = ClampInt(g_lookupUi.selected, 0, static_cast<int>(rows.size()) - 1);
         const LookupRow& row = rows[static_cast<size_t>(idx)];
-        if (row.kind == LookupRowKind::App) LaunchLookupApp(hwnd, row);
+        if (row.kind == LookupRowKind::QuickAction) {
+            const std::vector<LookupRow> base = BuildLookupRows(g_state.lookupRecent, g_lookupUi);
+            if (g_lookupUi.actionParentIndex >= 0 &&
+                static_cast<size_t>(g_lookupUi.actionParentIndex) < base.size()) {
+                RunLookupAction(hwnd, row, base[static_cast<size_t>(g_lookupUi.actionParentIndex)]);
+            }
+        }
+        else if (row.kind == LookupRowKind::App) LaunchLookupApp(hwnd, row);
         else if (row.kind == LookupRowKind::AppRecent) LaunchLookupAppRecent(hwnd, row);
         else if (row.kind == LookupRowKind::File) LaunchLookupFile(hwnd, row);
         else if (row.kind == LookupRowKind::Setting || row.kind == LookupRowKind::SearchScope) {
@@ -21578,6 +21644,36 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
         case VK_RETURN:
             SubmitLookupSelection(hwnd);
             return true;
+        case VK_TAB:
+            if (!ui.actionsOpen) {
+                LookupStatus tabStatus = LookupStatus::Search;
+                const std::vector<LookupRow> base = BuildLookupRows(g_state.lookupRecent, ui);
+                if (!base.empty()) {
+                    ui.actionParentIndex = ClampInt(ui.selected, 0, static_cast<int>(base.size()) - 1);
+                    ui.actionsOpen = true;
+                    ui.selected = 0;
+                    ui.actionSelected = 0;
+                }
+            } else {
+                ui.actionsOpen = false;
+                ui.selected = ClampInt(ui.actionParentIndex, 0,
+                    std::max(0, static_cast<int>(BuildLookupRows(g_state.lookupRecent, ui).size()) - 1));
+            }
+            TouchLookupPanel();
+            g_layoutDirty = true;
+            return true;
+        case VK_SPACE: {
+            LookupStatus spaceStatus = LookupStatus::Search;
+            const std::vector<LookupRow> spaceRows = CurrentLookupRows(&spaceStatus);
+            if (spaceStatus == LookupStatus::Search && !ui.actionsOpen && !spaceRows.empty()) {
+                const int idx = ClampInt(ui.selected, 0, static_cast<int>(spaceRows.size()) - 1);
+                if (spaceRows[static_cast<size_t>(idx)].kind == LookupRowKind::File) {
+                    PreviewLookupFile(hwnd, spaceRows[static_cast<size_t>(idx)]);
+                    return true;
+                }
+            }
+            return false;  // keep Space usable for typing multi-word queries
+        }
         case VK_UP:
         case VK_DOWN: {
             LookupStatus status = LookupStatus::Search;
@@ -21723,7 +21819,12 @@ bool HandleLookupClick(int x, int y) {
         const int row = LookupRowAtContentPoint(pt, static_cast<int>(rows.size()), header);
         if (row >= 0) {
             const LookupRow& selected = rows[static_cast<size_t>(row)];
-            if (selected.kind == LookupRowKind::App) LaunchLookupApp(g_hwnd, selected);
+            if (selected.kind == LookupRowKind::QuickAction) {
+                const std::vector<LookupRow> base = BuildLookupRows(g_state.lookupRecent, ui);
+                if (ui.actionParentIndex >= 0 && static_cast<size_t>(ui.actionParentIndex) < base.size())
+                    RunLookupAction(g_hwnd, selected, base[static_cast<size_t>(ui.actionParentIndex)]);
+            }
+            else if (selected.kind == LookupRowKind::App) LaunchLookupApp(g_hwnd, selected);
             else if (selected.kind == LookupRowKind::AppRecent) LaunchLookupAppRecent(g_hwnd, selected);
             else if (selected.kind == LookupRowKind::File) LaunchLookupFile(g_hwnd, selected);
             else if (selected.kind == LookupRowKind::Setting || selected.kind == LookupRowKind::SearchScope) {
@@ -34229,7 +34330,7 @@ class Renderer {
     float MeasureLookupCard(const SharedState& state, const Settings& settings) {
         const LookupSnapshot& lk = state.lookup;
         if (lk.status == LookupStatus::Search) {
-            const std::vector<LookupRow> rows = BuildLookupRows(state.lookupRecent, g_lookupUi);
+            const std::vector<LookupRow> rows = BuildLookupVisibleRows(state.lookupRecent, g_lookupUi);
             return LookupLayout::SearchHeight(static_cast<int>(rows.size()),
                                               LookupHasHeader(g_lookupUi, rows));
         }
@@ -34644,14 +34745,14 @@ class Renderer {
             return;
         }
 
-        if (header && smallTextFormat_) {
+        if ((header || ui.actionsOpen) && smallTextFormat_) {
             const D2D1_RECT_F band = D2D1::RectF(left + 4.0f, y, right - 4.0f, y + LookupLayout::kSectionH);
             smallTextFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             mutedBrush_->SetOpacity(0.55f);
-            const wchar_t* title = Loc(L"Recent");
+            const wchar_t* title = ui.actionsOpen ? Loc(L"Actions") : Loc(L"Recent");
             target_->DrawTextW(title, static_cast<UINT32>(wcslen(title)), smallTextFormat_.Get(), band,
                                mutedBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            if (LookupHasRecentRows(rows)) {
+            if (!ui.actionsOpen && LookupHasRecentRows(rows)) {
                 smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                 const wchar_t* clear = Loc(L"Clear");
                 target_->DrawTextW(clear, static_cast<UINT32>(wcslen(clear)), smallTextFormat_.Get(), band,
