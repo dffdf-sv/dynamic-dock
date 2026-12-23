@@ -23,6 +23,7 @@ target_compile_options(dynamic-island-native PRIVATE
 target_link_libraries(dynamic-island-native PRIVATE
     ole32
     oleaut32
+    advapi32
     shcore
     d2d1
     dwrite
