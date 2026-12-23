@@ -19725,9 +19725,12 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
     }
 
     for (const InstalledLookupApp& app : matchingApps) {
-        if (rows.size() >= cap) break;
+        if (rows.size() >= cap - 1) break;
         rows.push_back({LookupRowKind::App, std::wstring(), app.name, L"App", app.launchTarget});
     }
+    // Keep the original dictionary / text lookup action available even when
+    // app, recent-site or filename results are also present.
+    rows.push_back({LookupRowKind::Typed, typed, typed, std::wstring()});
 
     // Match WinSCP's Jump List site names independently of the app name, so
     // searching for "ubuntu", a host name, or a folder/site name finds it too.
@@ -19740,8 +19743,7 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
     if (winscpApp) {
         for (const std::wstring& site : sites) {
             if (rows.size() >= cap - 1) break;
-            if (ToLowerCopy(site).find(needle) == std::wstring::npos &&
-                ToLowerCopy(winscpApp->name).find(needle) == std::wstring::npos) {
+            if (ToLowerCopy(site).find(needle) == std::wstring::npos) {
                 continue;
             }
             LookupRow row;
@@ -19781,10 +19783,6 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
             row.launchTarget = file.path;
             rows.push_back(std::move(row));
         }
-    }
-
-    if (rows.empty()) {
-        rows.push_back({LookupRowKind::Typed, typed, typed, std::wstring()});
     }
 
     for (const LookupRecent& r : recents) {
