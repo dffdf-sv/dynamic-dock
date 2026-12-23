@@ -64,7 +64,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - File Tray: drag files onto the island, open them, drag them back out and remove individual entries.
 - File Tray stores file references rather than silently moving user files.
 - Optional clipboard history for text, images and files.
-- Quick Lookup indexes file names and containing folders under Desktop, Documents, Downloads, Pictures, Music and Videos; it does not index document contents.
+- Quick Lookup indexes file names and containing folders under Desktop, Documents, Downloads, Pictures, Music and Videos; it does not index document contents. Email, calendar and contact searches are handed to Windows Search scopes and depend on the Windows Search index.
 - Clipboard history off by default; local retention controls and clear-all action.
 - Encrypt clipboard metadata using Windows DPAPI where practical; disclose that image files stored separately need their own protection.
 - Transfer monitoring for supported Windows shell and application sources.
@@ -79,7 +79,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - Optional air-quality view.
 - Hardware monitor: CPU, memory, GPU, disk and network.
 - Bluetooth device list and battery levels.
-- Quick Lookup: installed-app launch, WinSCP Recent Sites search and launch, local filename search, plus dictionary/Wiktionary/Wikipedia API definitions and summaries. When the APIs return no result, the result panel offers an Open Google action instead of opening a browser automatically. WinSCP search reads saved site names only, not stored passwords or connection settings.
+- Quick Lookup: installed-app launch, WinSCP Recent Sites search and launch, local filename search, Windows settings shortcuts, and Windows Search scopes for email, calendar and contacts. It calculates arithmetic and percentages, converts common units locally, and uses Frankfurter's latest available reference rates for currency conversions. Dictionary/Wiktionary/Wikipedia API definitions and summaries remain available, with an in-panel Open Google action when those APIs return no result. Press Space on a selected file to use its installed Windows Shell preview handler, or Tab for contextual actions. Preview support depends on a handler being installed for that file type. WinSCP search reads saved site names only, not stored passwords or connection settings.
 
 ## 8. Customisation
 
