@@ -18371,9 +18371,9 @@ void QueueWmiPanelBrightness(int percent) {
 
             g_wmiBrightnessWorkerRunning.store(false, std::memory_order_release);
             if (g_pendingWmiBrightnessPercent.load(std::memory_order_acquire) < 0) break;
-            expected = false;
+            bool retryExpected = false;
             if (!g_wmiBrightnessWorkerRunning.compare_exchange_strong(
-                    expected, true, std::memory_order_acq_rel)) {
+                    retryExpected, true, std::memory_order_acq_rel)) {
                 break;
             }
         }
