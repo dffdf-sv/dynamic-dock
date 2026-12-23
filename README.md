@@ -11,6 +11,7 @@ A standalone Windows desktop companion combining Bloom-style desktop controls an
 - A customisable Quick Control Centre for common Windows settings.
 - Optional modules for media, lyrics, notifications, clipboard, file tray, transfers, weather, calendar, Bluetooth, privacy indicators and hardware monitoring.
 - Quick Lookup searches installed apps, WinSCP's saved Recent Sites names and file names in common user folders (Desktop, Documents, Downloads, Pictures, Music and Videos). It indexes file names and locations, not document contents or saved connection credentials.
+- Quick Lookup displays definitions and summaries from its dictionary/Wiktionary/Wikipedia APIs, with an in-panel Google search action when the APIs have no result.
 - A complete settings application with live changes, themes, layouts, shortcuts and module management.
 - Native Windows integration, with explicit permission and privacy controls.
 
@@ -48,7 +49,7 @@ npm run tauri -- dev
 
 Create a production frontend build with `npm run build`. Create Windows NSIS and MSI installers with `npm run tauri -- build`. The native helper is bundled as an application resource and launched by the Tauri settings app.
 
-The standalone C++ helper adapts the MIT Dynamic Island for Windows implementation. Its Windhawk metadata/loader lifecycle has been replaced with a normal Win32 executable entry point, a local JSON settings bridge, and a settings file watcher. A larger volume slider appears on the left screen edge and a brightness slider on the right when their hardware keys are pressed. Each fades away after five seconds and reappears on the next key press; both use black Bloom-inspired surfaces. The top Dynamic Island stays in its configured position. The expanded island includes Quick Controls shortcuts for Wi-Fi, Bluetooth, sound, display, focus and power. Closing the settings window leaves the island running in the Windows system tray; use the tray menu to reopen settings or quit.
+The standalone C++ helper adapts the MIT Dynamic Island for Windows implementation. Its Windhawk metadata/loader lifecycle has been replaced with a normal Win32 executable entry point, a local JSON settings bridge, and a settings file watcher. A larger volume slider appears on the left screen edge and a brightness slider on the right when their hardware keys are pressed. Each fades away after five seconds and reappears on the next key press; both use black Bloom-inspired surfaces. When the Volume or Brightness module is enabled, a keyboard hook handles standard media keys and an Explorer event watcher hides the compact Windows volume/brightness flyouts, including firmware brightness OSDs. WMI provides a brightness read fallback on laptops that do not expose the legacy LCD interface, and key/OSD events wake the side slider even when the level is already at its limit. The top Dynamic Island stays in its configured position. The expanded island includes Quick Controls shortcuts for Wi-Fi, Bluetooth, sound, display, focus and power. Closing the settings window leaves the island running in the Windows system tray; use the tray menu to reopen settings or quit.
 
 ## Publishing a GitHub Release
 
