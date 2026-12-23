@@ -10,6 +10,7 @@ A standalone Windows desktop companion combining Bloom-style desktop controls an
 - A configurable desktop dock with app launching, running-app indicators and window previews.
 - A customisable Quick Control Centre for common Windows settings.
 - Optional modules for media, lyrics, notifications, clipboard, file tray, transfers, weather, calendar, Bluetooth, privacy indicators and hardware monitoring.
+- Quick Lookup searches installed apps, WinSCP's saved Recent Sites names and file names in common user folders (Desktop, Documents, Downloads, Pictures, Music and Videos). It indexes file names and locations, not document contents or saved connection credentials.
 - A complete settings application with live changes, themes, layouts, shortcuts and module management.
 - Native Windows integration, with explicit permission and privacy controls.
 
