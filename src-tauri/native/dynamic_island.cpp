@@ -27688,7 +27688,7 @@ class Renderer {
                     label += L" (muted)";
                 }
             }
-            if (camActive && micActive && micMuted) {
+            if (camActive && micMuted) {
                 label += L" (mic muted)";
             }
 
@@ -27705,13 +27705,35 @@ class Renderer {
                     target_->SetTransform(scene);
                     paint->SetColor(WithAlpha(base,.95f));
                     target_->FillRoundedRectangle(D2D1::RoundedRect({bx,143,bx+bw,167},12,12),paint);
-                    dot(bx+12,155,3.5f,dotColor);
-                    if (!camActive && badgeInteractive) {
-                        const float dx = bx + 12;
-                        g_frameMicDots.Add(dx * scene._11 + 155 * scene._21 + scene._31,
-                                           dx * scene._12 + 155 * scene._22 + scene._32, scene._11, false);
+                    const bool showMicDot = micActive || micMuted;
+                    const bool showCameraDot = camActive;
+                    float textStart = bx + 21.0f;
+                    if (showMicDot && showCameraDot) {
+                        const D2D1_COLOR_F micColor = micMuted ? MicMutedColor() : settings.privacyDotsMicHex;
+                        const D2D1_COLOR_F cameraColor = settings.privacyDotsCamHex;
+                        const float micDotX = bx + 10.0f;
+                        const float cameraDotX = bx + 21.0f;
+                        dot(micDotX,155,3.2f,micColor);
+                        dot(cameraDotX,155,3.2f,cameraColor);
+                        if (badgeInteractive) {
+                            g_frameMicDots.Add(micDotX * scene._11 + 155 * scene._21 + scene._31,
+                                               micDotX * scene._12 + 155 * scene._22 + scene._32,
+                                               scene._11,false,false);
+                            g_frameMicDots.Add(cameraDotX * scene._11 + 155 * scene._21 + scene._31,
+                                               cameraDotX * scene._12 + 155 * scene._22 + scene._32,
+                                               scene._11,false,true);
+                        }
+                        textStart = bx + 31.0f;
+                    } else {
+                        const float dotX = bx + 12.0f;
+                        dot(dotX,155,3.5f,dotColor);
+                        if (badgeInteractive && (showMicDot || showCameraDot)) {
+                            g_frameMicDots.Add(dotX * scene._11 + 155 * scene._21 + scene._31,
+                                               dotX * scene._12 + 155 * scene._22 + scene._32,
+                                               scene._11,false,showCameraDot);
+                        }
                     }
-                    line(label,fmt,bx+21,155,bw-30,18,ink);
+                    line(label,fmt,textStart,155,bw-(textStart-bx)-9.0f,18,ink);
                     target_->SetTransform(original);
                 }
             }
