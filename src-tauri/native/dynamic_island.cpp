@@ -34929,7 +34929,7 @@ class Renderer {
                                      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         DWRITE_TEXT_METRICS tm{};
         if (ui.text.empty()) {
-            auto hint = MakeLineLayout(Loc(L"Search apps, settings, and documents"), textFormat_.Get(), 4096.0f, &tm);
+            auto hint = MakeLineLayout(Loc(L"Search apps, files, settings or calculate…"), textFormat_.Get(), 4096.0f, &tm);
             if (hint) {
                 mutedBrush_->SetOpacity(0.50f);
                 target_->DrawTextLayout(D2D1::Point2F(areaLeft + 6.0f, midY - tm.height * 0.5f),
