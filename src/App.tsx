@@ -68,7 +68,7 @@ const modules = [
   { key: "Modules.BluetoothTab", label: "Bluetooth devices", description: "Connected devices and battery levels reported by Windows", icon: Bluetooth, defaultOn: true },
   { key: "Indicators.PrivacyDots", label: "Privacy indicators", description: "Camera and microphone activity indicators where available", icon: Mic, defaultOn: true },
   { key: "Modules.TimerModule", label: "Focus timer", description: "Pomodoro focus sessions and breaks", icon: Activity, defaultOn: true },
-  { key: "Modules.QuickLookup", label: "Quick Lookup", description: "Search installed apps, WinSCP Recent Sites and indexed files, or look up selected text", icon: Search, defaultOn: false },
+  { key: "Modules.QuickLookup", label: "Quick Lookup", description: "Search apps, files, Windows settings and indexed emails, events and contacts; calculate expressions and conversions; press Space to preview or Tab for actions", icon: Search, defaultOn: false },
   { key: "Modules.SongRecognition", label: "Song recognition", description: "Identify music only when you trigger it", icon: Music2, defaultOn: true },
 ];
 
