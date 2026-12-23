@@ -12383,7 +12383,7 @@ constexpr float kStageContentHeight = 320.0f;
 // Permanently mounted screen-edge controls, measured in device-independent pixels.
 constexpr float kMountedSideControlWidth = 108.0f;
 constexpr float kMountedSideControlHeight = 286.0f;
-constexpr float kMountedSideControlInset = 0.0f;
+constexpr float kMountedSideControlInset = 2.0f;
 
 // Set to false to force a full repaint every frame (useful if you ever see ghosting).
 constexpr bool kUseDirtyRect = true;
@@ -31879,12 +31879,10 @@ class Renderer {
         if (width < 56.0f || height < 140.0f) return;
         opacity = Clamp(opacity, 0.0f, 1.0f);
         if (opacity <= 0.005f) return;
-        const float radius = std::min(width * 0.5f, 38.0f);
         const float cx = (rect.left + rect.right) * 0.5f;
 
-        // The black island surface is supplied by DrawPillSurface. Draw a clean
-        // vertical track and fill from the bottom, matching Windows' edge OSD.
-        // The taller housing gives the track more usable travel.
+        // Draw a clean vertical track and fill from the bottom, matching the
+        // Windows edge OSD while keeping the new bezel-mounted housing understated.
         const float trackTop = rect.top + 63.0f;
         const float trackBottom = rect.bottom - 84.0f;
         const float trackWidth = 10.0f;
@@ -31996,14 +31994,18 @@ class Renderer {
         target_->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), black);
         if (attachedLeft) {
             target_->FillRectangle(
-                D2D1::RectF(rect.left, rect.top, rect.left + radius, rect.top + radius), black);
+                D2D1::RectF(rect.left - kMountedSideControlInset, rect.top,
+                            rect.left + radius, rect.top + radius), black);
             target_->FillRectangle(
-                D2D1::RectF(rect.left, rect.bottom - radius, rect.left + radius, rect.bottom), black);
+                D2D1::RectF(rect.left - kMountedSideControlInset, rect.bottom - radius,
+                            rect.left + radius, rect.bottom), black);
         } else {
             target_->FillRectangle(
-                D2D1::RectF(rect.right - radius, rect.top, rect.right, rect.top + radius), black);
+                D2D1::RectF(rect.right - radius, rect.top,
+                            rect.right + kMountedSideControlInset, rect.top + radius), black);
             target_->FillRectangle(
-                D2D1::RectF(rect.right - radius, rect.bottom - radius, rect.right, rect.bottom), black);
+                D2D1::RectF(rect.right - radius, rect.bottom - radius,
+                            rect.right + kMountedSideControlInset, rect.bottom), black);
         }
 
         if (ID2D1SolidColorBrush* edge =
