@@ -53,7 +53,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - Optional Windows notification integration, subject to Windows permission and API limitations.
 - Separate controls for Windows notifications and Dynamic Dock's own alerts.
 - USB connect/disconnect, battery low/charging, Caps Lock and Num Lock events.
-- Volume and brightness flyouts.
+- Permanently mounted left-edge volume and right-edge brightness sliders, with real Windows controls where supported.
 - Camera and microphone activity indicators where Windows exposes reliable activity information.
 - Quiet hours / Do Not Disturb awareness.
 - Per-app notification exclusions.
