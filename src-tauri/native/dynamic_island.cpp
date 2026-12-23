@@ -9110,7 +9110,7 @@ std::atomic<double> g_brightnessSideShownAt{0.0};
 std::atomic<double> g_brightnessSideVisibleUntil{0.0};
 
 constexpr double kMountedSideControlVisibleSeconds = 5.0;
-constexpr double kMountedSideControlFadeInSeconds = 0.16;
+constexpr double kMountedSideControlFadeInSeconds = 0.001;
 constexpr double kMountedSideControlFadeOutSeconds = 0.24;
 
 std::mutex g_bluetoothBatteryCacheMutex;
@@ -12378,7 +12378,7 @@ constexpr float kStageContentHeight = 320.0f;
 
 // Permanently mounted screen-edge controls, measured in device-independent pixels.
 constexpr float kMountedSideControlWidth = 88.0f;
-constexpr float kMountedSideControlHeight = 228.0f;
+constexpr float kMountedSideControlHeight = 260.0f;
 constexpr float kMountedSideControlInset = 2.0f;
 
 // Set to false to force a full repaint every frame (useful if you ever see ghosting).
@@ -20692,6 +20692,14 @@ Outcome LookupText(const std::wstring& query, Result* out) {
     return anyFailed ? Outcome::Failed : Outcome::NotFound;
 }
 
+// Only use Google after installed-app, recent-site, indexed-file and the
+// built-in dictionary/Wikipedia sources have all failed to resolve the query.
+void OpenGoogleFallback(const std::wstring& query) {
+    const std::wstring url =
+        L"https://www.google.com/search?q=" + AsciiToWide(UrlEncodeComponent(query));
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 // ---- publishing ---------------------------------------------------------------------
 void FillSnapshot(LookupSnapshot& lk, const std::wstring& query, bool found, const Result* r,
                   double now) {
@@ -20872,6 +20880,9 @@ void SubmitLookup(const std::wstring& rawText) {
             QuickLookup::PushRecentLocked(g_state, query, cached);  // bump it to the top
         }
         PublishNewLookup(snap, false);
+        if (!cachedFound) {
+            QuickLookup::OpenGoogleFallback(query);
+        }
         return;
     }
 
@@ -20889,6 +20900,16 @@ void SubmitLookup(const std::wstring& rawText) {
                 QuickLookup::CacheStore(key, outcome == QuickLookup::Outcome::Found, result);
             }
             QuickLookup::ApplyResult(id, query, outcome == QuickLookup::Outcome::Found, result);
+            if (outcome != QuickLookup::Outcome::Found) {
+                bool stillCurrent = false;
+                {
+                    std::lock_guard lock(g_stateMutex);
+                    stillCurrent = g_lookupRequestSeq.load(std::memory_order_relaxed) == id &&
+                                   g_state.lookup.active && g_state.lookup.query == query &&
+                                   NowSeconds() < g_state.lookup.expiresAt;
+                }
+                if (stillCurrent) QuickLookup::OpenGoogleFallback(query);
+            }
             Wh_Log(L"Quick Lookup: finished (outcome %d).", static_cast<int>(outcome));
         } catch (...) {
             Wh_Log(L"Quick Lookup: lookup threw an exception.");
@@ -27251,8 +27272,8 @@ class Renderer {
         ComPtr<ID2D1SolidColorBrush> fillBrush;
         if (FAILED(target_->CreateSolidColorBrush(material_.raisedStrong, &tileBrush)) || !tileBrush) return;
         target_->CreateSolidColorBrush(WithAlpha(material_.accent, 0.20f), &activeTileBrush);
-        target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f), &trackBrush);
-        target_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), &fillBrush);
+        target_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f), &trackBrush);
+        target_->CreateSolidColorBrush(WithAlpha(material_.accent, 0.98f), &fillBrush);
 
         D2D1_RECT_F heading = D2D1::RectF(rect.left + 18.0f * scale, rect.top + 12.0f * scale,
                                            rect.right - 18.0f * scale, rect.top + 34.0f * scale);
@@ -27304,6 +27325,7 @@ class Renderer {
                     target_->FillRoundedRectangle(
                         D2D1::RoundedRect(fill, 3.0f * scale, 3.0f * scale), fillBrush.Get());
                 }
+                DrawSliderGrip(D2D1::Point2F(fillRight, cy), 6.5f * scale);
             }
             wchar_t value[16] = {};
             if (available) swprintf_s(value, L"%d%%", percent);
@@ -32511,9 +32533,9 @@ class Renderer {
             cx - trackWidth * 0.5f, trackTop, cx + trackWidth * 0.5f, trackBottom);
         ComPtr<ID2D1SolidColorBrush> trackBrush, fillBrush;
         target_->CreateSolidColorBrush(
-            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f * opacity), &trackBrush);
+            D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f * opacity), &trackBrush);
         target_->CreateSolidColorBrush(
-            D2D1::ColorF(1.0f, 1.0f, 1.0f, (muted ? 0.42f : 0.96f) * opacity), &fillBrush);
+            D2D1::ColorF(1.0f, 1.0f, 1.0f, (muted ? 0.52f : 0.98f) * opacity), &fillBrush);
         if (trackBrush) {
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(track, trackWidth * 0.5f, trackWidth * 0.5f), trackBrush.Get());
@@ -32527,6 +32549,7 @@ class Renderer {
             target_->FillRoundedRectangle(
                 D2D1::RoundedRect(fill, trackWidth * 0.5f, trackWidth * 0.5f), fillBrush.Get());
         }
+        DrawSliderGrip(D2D1::Point2F(cx, fillTop), 7.5f, opacity);
 
         // Capture presses across the whole centre lane, not just the 8px painted
         // track. This makes the side OSD feel like a draggable Windows slider.
@@ -32571,7 +32594,7 @@ class Renderer {
         // Preserve the volume-mixer entry point as a subtle sliders button.
         if (showMixerButton && interactive) {
             const D2D1_RECT_F button = D2D1::RectF(
-                rect.right - 25.0f, rect.top + 7.0f, rect.right - 6.0f, rect.top + 26.0f);
+                rect.right - 39.0f, rect.top + 5.0f, rect.right - 5.0f, rect.top + 39.0f);
             const float by = (button.top + button.bottom) * 0.5f;
             ComPtr<ID2D1SolidColorBrush> buttonBrush;
             target_->CreateSolidColorBrush(
@@ -32580,20 +32603,22 @@ class Renderer {
                 target_->FillRoundedRectangle(D2D1::RoundedRect(button, 8.0f, 8.0f),
                                               buttonBrush.Get());
             }
-            const float lineLeft = button.left + 6.0f;
-            const float lineRight = button.right - 6.0f;
+            const float lineLeft = button.left + 8.0f;
+            const float lineRight = button.right - 8.0f;
             for (int i = 0; i < 3; ++i) {
-                const float y = by + (i - 1) * 5.0f;
+                const float y = by + (i - 1) * 7.0f;
                 target_->DrawLine(D2D1::Point2F(lineLeft, y), D2D1::Point2F(lineRight, y),
-                                  textBrush_.Get(), 1.4f, RoundStroke());
+                                  textBrush_.Get(), 2.0f, RoundStroke());
                 const float knob = lineLeft + (i == 1 ? 0.68f : (i == 0 ? 0.32f : 0.48f)) *
                                               (lineRight - lineLeft);
                 target_->FillEllipse(
-                    D2D1::Ellipse(D2D1::Point2F(knob, y), 1.8f, 1.8f), textBrush_.Get());
+                    D2D1::Ellipse(D2D1::Point2F(knob, y), 2.5f, 2.5f), textBrush_.Get());
             }
+            const D2D1_RECT_F buttonHit = D2D1::RectF(
+                button.left - 4.0f, button.top - 4.0f, button.right + 4.0f, button.bottom + 4.0f);
             D2D1_MATRIX_3X2_F transform;
             target_->GetTransform(&transform);
-            g_frameVolumeMixerHits.Add(button, transform, VolumeMixerHitKind::Button, 0);
+            g_frameVolumeMixerHits.Add(buttonHit, transform, VolumeMixerHitKind::Button, 0);
         }
         textBrush_->SetOpacity(0.90f);
         mutedBrush_->SetOpacity(0.75f);
@@ -32601,6 +32626,19 @@ class Renderer {
 
     void DrawBrightness(const SharedState& state, D2D1_RECT_F rect) {
         DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false);
+    }
+
+    void DrawSliderGrip(D2D1_POINT_2F center, float radius, float opacity = 1.0f) {
+        opacity = Clamp(opacity, 0.0f, 1.0f);
+        if (opacity <= 0.005f) return;
+        if (ID2D1SolidColorBrush* outline =
+                AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.98f * opacity))) {
+            target_->FillEllipse(D2D1::Ellipse(center, radius + 2.5f, radius + 2.5f), outline);
+        }
+        if (ID2D1SolidColorBrush* fill =
+                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f * opacity))) {
+            target_->FillEllipse(D2D1::Ellipse(center, radius, radius), fill);
+        }
     }
 
     void DrawMountedSideControlSurface(D2D1_RECT_F rect, bool attachedLeft, float opacity) {
@@ -32659,7 +32697,7 @@ class Renderer {
             const wchar_t* glyph = muted ? L"\uE74F"
                 : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
             DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true,
-                             volumeOpacity, volumeOpacity >= 0.12f);
+                             volumeOpacity, volumeOpacity > 0.005f);
         }
 
         const float brightnessOpacity = settings.brightness && g_brightnessInitialized
@@ -32674,7 +32712,7 @@ class Renderer {
                 panelRight - panelWidth, panelTop, panelRight, panelTop + panelHeight);
             DrawMountedSideControlSurface(rect, false, brightnessOpacity);
             DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false,
-                             brightnessOpacity, brightnessOpacity >= 0.12f);
+                             brightnessOpacity, brightnessOpacity > 0.005f);
         }
     }
 
@@ -33164,8 +33202,20 @@ class Renderer {
                                valueRect,textBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             const D2D1_RECT_F track=D2D1::RectF(row.left+10.0f,y+23.0f,row.right-10.0f,y+28.0f);
-            DrawAccentTrack(track,Clamp(percent/100.0f,0.0f,1.0f),2.5f);
-            const D2D1_RECT_F hit=D2D1::RectF(row.left+6.0f,y+17.0f,row.right-6.0f,y+35.0f);
+            ComPtr<ID2D1SolidColorBrush> darkTrack, activeTrack;
+            target_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.94f), &darkTrack);
+            target_->CreateSolidColorBrush(WithAlpha(material_.accent, 0.98f), &activeTrack);
+            if (darkTrack) target_->FillRoundedRectangle(
+                D2D1::RoundedRect(track, 2.5f, 2.5f), darkTrack.Get());
+            const float ratio = Clamp(percent / 100.0f, 0.0f, 1.0f);
+            const float fillRight = track.left + (track.right - track.left) * ratio;
+            if (activeTrack && fillRight > track.left + 0.5f) {
+                target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(track.left, track.top, fillRight, track.bottom),
+                                      2.5f, 2.5f), activeTrack.Get());
+            }
+            DrawSliderGrip(D2D1::Point2F(fillRight, (track.top + track.bottom) * 0.5f), 6.5f);
+            const D2D1_RECT_F hit=D2D1::RectF(row.left+2.0f,y+15.0f,row.right-2.0f,y+36.0f);
             g_frameVolumeMixerHits.Add(hit,transform,kind,index,track.left,track.right);
         };
         drawSlider(L"System output",state.system.volumePercent,rect.top+43.0f,-1,
@@ -35164,25 +35214,32 @@ static void PublishLockToggles() {
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION) {
         auto* kbd = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
-        if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
-            if (kbd->vkCode == VK_CAPITAL || kbd->vkCode == VK_NUMLOCK) {
-                PublishLockToggles();
-            }
-        } else if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
-                   (kbd->flags & LLKHF_INJECTED) == 0) {
-            const DWORD key = kbd->vkCode;
+        const bool keyDown = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
+        const bool keyUp = wParam == WM_KEYUP || wParam == WM_SYSKEYUP;
+        const DWORD key = kbd->vkCode;
+
+        if (keyUp && (key == VK_CAPITAL || key == VK_NUMLOCK)) {
+            PublishLockToggles();
+        }
+
+        if ((keyDown || keyUp) && (kbd->flags & LLKHF_INJECTED) == 0) {
             const auto settings = CurrentSettings();
-            const bool volumeKey = key == VK_VOLUME_UP || key == VK_VOLUME_DOWN || key == VK_VOLUME_MUTE;
+            const bool volumeKey = key == VK_VOLUME_UP || key == VK_VOLUME_DOWN ||
+                                   key == VK_VOLUME_MUTE;
             const bool brightnessKey = key == VK_BRIGHTNESS_UP || key == VK_BRIGHTNESS_DOWN;
             const bool wanted = settings && ((volumeKey && settings->volume) ||
                                              (brightnessKey && settings->brightness));
             if (wanted) {
-                if (HWND hwnd = g_hwnd) {
-                    if (PostMessageW(hwnd, WM_APP_SYSTEM_CONTROL, key, 0)) {
-                        // Consume the hardware key so Explorer's own volume /
-                        // brightness OSD never appears over Dynamic Dock.
-                        return 1;
+                if (keyDown) {
+                    if (HWND hwnd = g_hwnd) {
+                        if (PostMessageW(hwnd, WM_APP_SYSTEM_CONTROL, key, 0)) {
+                            // Consume both halves of the hardware-key sequence so
+                            // Shell cannot show its duplicate volume / brightness OSD.
+                            return 1;
+                        }
                     }
+                } else if (keyUp) {
+                    return 1;
                 }
             }
         }
