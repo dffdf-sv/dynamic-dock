@@ -8726,11 +8726,13 @@ struct SharedState {
     TrafficCollect::Snapshot traffic;   // the Transfers tab and rings, refreshed once a second
 };
 
-// The red "microphone muted" dot on the collapsed island. By default it only
-// replaces the orange in-use dot (an app is using the muted mic), so a muted,
-// idle microphone leaves the island clean.
+// The red "microphone muted" dot reflects either endpoint mute or active
+// per-app capture-session mute, so the visible indicator matches the action.
+std::atomic<bool> g_activeCaptureSessionsMuted{false};
 inline bool MicMutedDotVisible(const SharedState& state, const Settings& settings) {
-    if (!state.micMute.muted) return false;
+    const bool muted = state.micMute.muted ||
+                       g_activeCaptureSessionsMuted.load(std::memory_order_relaxed);
+    if (!muted) return false;
     if (settings.micMutedDotMode == 2) return true;
     return settings.micMutedDotMode == 1 && state.system.micActive;
 }
@@ -8744,6 +8746,7 @@ inline D2D1_COLOR_F MicMutedColor() {
 struct MicDotHitGeometry {
     float x = 0, y = 0, r = 0;
     bool collapsed = false;
+    bool camera = false;
     bool Contains(float px, float py, float extra = 0) const {
         const float dx = px - x, dy = py - y;
         return r > 0 && dx * dx + dy * dy <= (r + extra) * (r + extra);
@@ -8752,9 +8755,9 @@ struct MicDotHitGeometry {
 struct MicDotTargets {
     MicDotHitGeometry dots[2]{};
     int count = 0;
-    void Add(float x, float y, float scale, bool collapsed) {
+    void Add(float x, float y, float scale, bool collapsed, bool camera = false) {
         if (count < 2 && scale > 0)
-            dots[count++] = {x, y, std::max(8.f, 12.f * scale), collapsed};
+            dots[count++] = {x, y, std::max(8.f, 12.f * scale), collapsed, camera};
     }
     // D2D is bound to the dirty rectangle. Undo its translation once, after
     // drawing, so every interaction uses the same client pixels as the cursor.
@@ -18530,6 +18533,46 @@ std::wstring AppNameFromProcessId(DWORD pid) {
     return CleanActiveAppName(raw);
 }
 
+bool GetActiveCaptureSessionsMuted(bool* hasSessions) {
+    if (hasSessions) *hasSessions = false;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&enumerator)))) return false;
+    ComPtr<IMMDeviceCollection> devices;
+    if (FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices))) return false;
+    UINT deviceCount = 0;
+    if (FAILED(devices->GetCount(&deviceCount))) return false;
+
+    bool any = false;
+    bool allMuted = true;
+    for (UINT i = 0; i < deviceCount; ++i) {
+        ComPtr<IMMDevice> device;
+        if (FAILED(devices->Item(i, &device))) continue;
+        ComPtr<IAudioSessionManager2> manager;
+        if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                    reinterpret_cast<void**>(manager.GetAddressOf())))) continue;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        if (FAILED(manager->GetSessionEnumerator(&sessions))) continue;
+        int count = 0;
+        if (FAILED(sessions->GetCount(&count))) continue;
+        for (int j = 0; j < count; ++j) {
+            ComPtr<IAudioSessionControl> session;
+            if (FAILED(sessions->GetSession(j, &session))) continue;
+            AudioSessionState state = AudioSessionStateInactive;
+            if (FAILED(session->GetState(&state)) || state != AudioSessionStateActive) continue;
+            ComPtr<ISimpleAudioVolume> volume;
+            if (FAILED(session.As(&volume))) continue;
+            BOOL muted = FALSE;
+            if (FAILED(volume->GetMute(&muted))) continue;
+            any = true;
+            if (!muted) allMuted = false;
+        }
+    }
+    if (hasSessions) *hasSessions = any;
+    return any && allMuted;
+}
+
+
 // The ConsentStore timestamps only say when an app last started and stopped
 // using the microphone. When an app crashes or the PC loses power mid-use, the
 // stop is never written and the entry looks "in use" forever, so the registry
@@ -18566,6 +18609,9 @@ void UpdatePrivacyIndicators() {
     std::wstring camApp;
     const bool mic = (CurrentSettings()->privacyDots && CurrentSettings()->privacyDotsMic) ? IsMicrophoneActive(&micApp) : false;
     const bool cam = (CurrentSettings()->privacyDots && CurrentSettings()->privacyDotsCam) ? IsCameraActive(&camApp) : false;
+    bool hasCaptureSessions = false;
+    const bool captureSessionsMuted = GetActiveCaptureSessionsMuted(&hasCaptureSessions);
+    g_activeCaptureSessionsMuted.store(hasCaptureSessions && captureSessionsMuted, std::memory_order_relaxed);
     std::lock_guard lock(g_stateMutex);
     g_state.system.micActive = mic;
     g_state.system.cameraActive = cam;
@@ -21097,6 +21143,14 @@ void StartSongRecognition(HWND hwnd) {
         CloseLookupPanel(hwnd);
     }
 
+    const int sourceChoice = MessageBoxW(
+        hwnd,
+        L"Choose the audio source for song recognition.\n\nYes: Microphone\nNo: PC audio\nCancel: Do not start",
+        L"Song recognition",
+        MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND);
+    if (sourceChoice != IDYES && sourceChoice != IDNO) return;
+    const bool useMic = sourceChoice == IDYES;
+
     g_songIdRunning = true;
     g_songIdCancel = false;
     const uint64_t id = ++g_songIdSeq;
@@ -21106,7 +21160,7 @@ void StartSongRecognition(HWND hwnd) {
         SongIdSnapshot sid;
         sid.active = true;
         sid.status = SongIdStatus::Listening;
-        sid.micSource = s.songIdUseMic;
+        sid.micSource = useMic;
         sid.listenSeconds = static_cast<float>(s.songIdSeconds);
         sid.startedAt = now;
         sid.expiresAt = now + s.songIdSeconds + 25.0;
@@ -21115,7 +21169,7 @@ void StartSongRecognition(HWND hwnd) {
     g_layoutDirty = true;
     TriggerNudge();
 
-    std::thread(ShazamId::Worker, id, s.songIdUseMic, s.songIdSeconds).detach();
+    std::thread(ShazamId::Worker, id, useMic, s.songIdSeconds).detach();
 }
 
 void CopyTextToClipboard(HWND hwnd, const std::wstring& text);  // defined with the File Tray
@@ -21431,6 +21485,82 @@ void ToggleMicMute() {
     g_layoutDirty = true;
     TriggerNudge();
 }
+
+void ToggleActiveCaptureSessionsMute() {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&enumerator)))) {
+        ToggleMicMute();
+        return;
+    }
+    ComPtr<IMMDeviceCollection> devices;
+    if (FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices))) {
+        ToggleMicMute();
+        return;
+    }
+    UINT deviceCount = 0;
+    if (FAILED(devices->GetCount(&deviceCount))) {
+        ToggleMicMute();
+        return;
+    }
+
+    std::vector<ComPtr<ISimpleAudioVolume>> activeVolumes;
+    bool anyUnmuted = false;
+    for (UINT i = 0; i < deviceCount; ++i) {
+        ComPtr<IMMDevice> device;
+        if (FAILED(devices->Item(i, &device))) continue;
+        ComPtr<IAudioSessionManager2> manager;
+        if (FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                    reinterpret_cast<void**>(manager.GetAddressOf())))) continue;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        if (FAILED(manager->GetSessionEnumerator(&sessions))) continue;
+        int count = 0;
+        if (FAILED(sessions->GetCount(&count))) continue;
+        for (int j = 0; j < count; ++j) {
+            ComPtr<IAudioSessionControl> session;
+            if (FAILED(sessions->GetSession(j, &session))) continue;
+            AudioSessionState state = AudioSessionStateInactive;
+            if (FAILED(session->GetState(&state)) || state != AudioSessionStateActive) continue;
+            ComPtr<IAudioSessionControl2> control2;
+            if (SUCCEEDED(session.As(&control2)) && control2->IsSystemSoundsSession() == S_OK) continue;
+            ComPtr<ISimpleAudioVolume> volume;
+            if (FAILED(session.As(&volume))) continue;
+            BOOL muted = FALSE;
+            if (FAILED(volume->GetMute(&muted))) continue;
+            anyUnmuted = anyUnmuted || !muted;
+            activeVolumes.push_back(std::move(volume));
+        }
+    }
+
+    if (activeVolumes.empty()) {
+        // Some drivers expose no per-app capture sessions; retain the existing
+        // default-endpoint mute path for those devices.
+        ToggleMicMute();
+        return;
+    }
+
+    const BOOL muteTarget = anyUnmuted ? TRUE : FALSE;
+    int changed = 0;
+    for (const auto& volume : activeVolumes) {
+        if (SUCCEEDED(volume->SetMute(muteTarget, &GUID_NULL))) ++changed;
+    }
+    g_activeCaptureSessionsMuted.store(changed > 0 && muteTarget, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(g_stateMutex);
+        g_state.micMute.active = true;
+        g_state.micMute.missing = changed == 0;
+        g_state.micMute.expiresAt = NowSeconds() + 1.8;
+    }
+    g_layoutDirty = true;
+    TriggerNudge();
+}
+
+void OpenCameraPrivacySettings() {
+    // There is no supported generic API to mute another desktop app's camera
+    // stream. Open Windows camera permissions so the user can disable access.
+    ShellExecuteW(nullptr, L"open", L"ms-settings:privacy-webcam", nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 
 // Shared by the scrubber's live drag updates and its on-release commit.
 void SeekMediaToTicks(int64_t targetTicks) {
@@ -24014,25 +24144,29 @@ class Renderer {
         const float margin = 16.0f;
         const float dotY   = rect.top + (rect.bottom - rect.top) * 0.5f;
 
-        const float x = rect.right - margin - dotR;
+        const float cameraX = rect.right - margin - dotR;
+        const float micX = cam ? cameraX - 13.0f : cameraX;
+        D2D1_MATRIX_3X2_F transform;
+        target_->GetTransform(&transform);
 
-        if (!cam) {
-            D2D1_MATRIX_3X2_F m;
-            target_->GetTransform(&m);
-            g_frameMicDots.Add(x * m._11 + dotY * m._21 + m._31,
-                               x * m._12 + dotY * m._22 + m._32, m._11, true);
+        if (mic || muted) {
+            g_frameMicDots.Add(micX * transform._11 + dotY * transform._21 + transform._31,
+                               micX * transform._12 + dotY * transform._22 + transform._32,
+                               transform._11, true, false);
         }
-
         if (cam) {
+            g_frameMicDots.Add(cameraX * transform._11 + dotY * transform._21 + transform._31,
+                               cameraX * transform._12 + dotY * transform._22 + transform._32,
+                               transform._11, true, true);
             D2D1_COLOR_F camColor = settings.privacyDotsCamHex;
             camColor.a = settingsOpacity_;
             if (!camDotBrush_) target_->CreateSolidColorBrush(camColor, &camDotBrush_);
             else camDotBrush_->SetColor(camColor);
-
             if (camDotBrush_) {
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, dotY), dotR, dotR), camDotBrush_.Get());
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cameraX, dotY), dotR, dotR), camDotBrush_.Get());
             }
-        } else if (muted) {
+        }
+        if (muted) {
             // Red mic with a slash: the microphone is muted. In "always" mode it pulses
             // while an app is trying to use the muted microphone.
             D2D1_COLOR_F red = MicMutedColor();
@@ -24057,11 +24191,11 @@ class Renderer {
             if (redBrush && micOffFormat_) {
                 // E.g. a muted call: a red microphone with a slash (MicOff, EC54).
                 const wchar_t* glyph = L"\uEC54";
-                const D2D1_RECT_F box = D2D1::RectF(x - 9.0f, dotY - 9.0f, x + 9.0f, dotY + 9.0f);
+                const D2D1_RECT_F box = D2D1::RectF(micX - 9.0f, dotY - 9.0f, micX + 9.0f, dotY + 9.0f);
                 target_->DrawTextW(glyph, 1, micOffFormat_.Get(), box, redBrush.Get(),
                                    D2D1_DRAW_TEXT_OPTIONS_NONE);
             } else if (redBrush) {
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, dotY), dotR, dotR), redBrush.Get());
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(micX, dotY), dotR, dotR), redBrush.Get());
             }
         } else if (mic) {
             D2D1_COLOR_F micColor = settings.privacyDotsMicHex;
@@ -24070,7 +24204,7 @@ class Renderer {
             else micDotBrush_->SetColor(micColor);
 
             if (micDotBrush_) {
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, dotY), dotR, dotR), micDotBrush_.Get());
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(micX, dotY), dotR, dotR), micDotBrush_.Get());
             }
         }
     }
@@ -35841,7 +35975,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (captured && !g_lookupUi.open && !g_manuallyHidden.load() &&
                         pressed.Contains(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), 3.f) &&
                         g_micDots.Hit(pressed.x, pressed.y).r > 0) {
-                        ToggleMicMute();
+                        if (pressed.camera) OpenCameraPrivacySettings();
+                        else ToggleActiveCaptureSessionsMute();
                     }
                     return 0;
                 }
