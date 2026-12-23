@@ -64,7 +64,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - File Tray: drag files onto the island, open them, drag them back out and remove individual entries.
 - File Tray stores file references rather than silently moving user files.
 - Optional clipboard history for text, images and files.
-- Quick Lookup indexes file names and containing folders under Desktop, Documents, Downloads, Pictures, Music and Videos; it does not index document contents. Email, calendar and contact searches are handed to Windows Search scopes and depend on the Windows Search index.
+- Quick Lookup indexes file names and containing folders under Desktop, Documents, Downloads, Pictures, Music, Videos and available OneDrive folders; it does not index document contents. Email, calendar and contact searches are handed to Windows Search scopes and depend on the Windows Search index.
 - Clipboard history off by default; local retention controls and clear-all action.
 - Encrypt clipboard metadata using Windows DPAPI where practical; disclose that image files stored separately need their own protection.
 - Transfer monitoring for supported Windows shell and application sources.
