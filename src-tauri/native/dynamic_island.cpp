@@ -8793,9 +8793,10 @@ struct VolumeMixerSession {
     bool muted = false;
     ComPtr<ISimpleAudioVolume> volume;
 };
-enum class VolumeMixerHitKind : int { None = 0, Button = 1, MasterSlider = 2, AppSlider = 3 };
+enum class VolumeMixerHitKind : int { None = 0, Button = 1, MasterSlider = 2, AppSlider = 3, ScrollThumb = 4 };
 struct VolumeMixerHit {
-    float left = 0, top = 0, right = 0, bottom = 0, trackLeft = 0, trackRight = 0;
+    float left = 0, top = 0, right = 0, bottom = 0;
+    float trackLeft = 0, trackRight = 0, trackTop = 0, trackBottom = 0;
     VolumeMixerHitKind kind = VolumeMixerHitKind::None;
     int index = -1;
     bool Contains(float x,float y) const {
@@ -8803,11 +8804,11 @@ struct VolumeMixerHit {
     }
 };
 struct VolumeMixerHitTargets {
-    VolumeMixerHit hits[8]{};
+    VolumeMixerHit hits[10]{};
     int count = 0;
     void Reset() { count = 0; }
     void Add(D2D1_RECT_F rect,const D2D1_MATRIX_3X2_F& m,VolumeMixerHitKind kind,int index=-1,
-             float trackL=0,float trackR=0) {
+             float trackL=0,float trackR=0,float trackT=0,float trackB=0) {
         if(count>=static_cast<int>(std::size(hits))) return;
         const D2D1_POINT_2F a=D2D1::Point2F(rect.left*m._11+rect.top*m._21+m._31,
                                              rect.left*m._12+rect.top*m._22+m._32);
@@ -8822,6 +8823,11 @@ struct VolumeMixerHitTargets {
             h.trackRight=trackR*m._11+rect.top*m._21+m._31;
             if(h.trackRight<h.trackLeft) std::swap(h.trackLeft,h.trackRight);
         }
+        if(trackB>trackT) {
+            h.trackTop=trackT*m._12+rect.left*m._22+m._32;
+            h.trackBottom=trackB*m._12+rect.left*m._22+m._32;
+            if(h.trackBottom<h.trackTop) std::swap(h.trackTop,h.trackBottom);
+        }
         hits[count++]=h;
     }
     VolumeMixerHitTargets InClientPixels(float x,float y) const {
@@ -8829,6 +8835,7 @@ struct VolumeMixerHitTargets {
         for(int i=0;i<result.count;++i) {
             auto& h=result.hits[i]; h.left+=x; h.right+=x; h.top+=y; h.bottom+=y;
             if(h.trackRight>h.trackLeft){h.trackLeft+=x;h.trackRight+=x;}
+            if(h.trackBottom>h.trackTop){h.trackTop+=y;h.trackBottom+=y;}
         }
         return result;
     }
@@ -8841,12 +8848,29 @@ struct VolumeMixerHitTargets {
         for(int i=0;i<count;++i) if(hits[i].kind==wanted&&hits[i].index==index) return hits[i];
         return {};
     }
+    VolumeMixerHit ScrollThumb() const {
+        for(int i=0;i<count;++i) if(hits[i].kind==VolumeMixerHitKind::ScrollThumb) return hits[i];
+        return {};
+    }
 };
 std::atomic<bool> g_volumeMixerOpen{false};
 std::vector<VolumeMixerSession> g_volumeMixerSessions;
 VolumeMixerHitTargets g_volumeMixerHits, g_frameVolumeMixerHits;
 int g_volumeMixerDragIndex=-2;
+int g_volumeMixerFirst=0;
 bool g_volumeMixerButtonPressed=false;
+bool g_volumeMixerScrollDragging=false;
+void UpdateVolumeMixerScroll(int clientY) {
+    const VolumeMixerHit thumb=g_volumeMixerHits.ScrollThumb();
+    const float thumbH=thumb.bottom-thumb.top;
+    const float travel=(thumb.trackBottom-thumb.trackTop)-thumbH;
+    if(travel<=0.0f) return;
+    const float ratio=Clamp((clientY-thumb.trackTop-thumbH*0.5f)/travel,0.0f,1.0f);
+    constexpr int kVisibleApps=6;
+    const int maxFirst=std::max(0,static_cast<int>(g_volumeMixerSessions.size())-kVisibleApps);
+    g_volumeMixerFirst=ClampInt(static_cast<int>(std::lround(ratio*maxFirst)),0,maxFirst);
+    g_layoutDirty=true;
+}
 void RefreshVolumeMixerSessions();
 void UpdateVolumeMixerSlider(int index,int clientX);
 
@@ -18633,7 +18657,7 @@ void RefreshVolumeMixerSessions() {
             ComPtr<IAudioSessionControl> session;
             if(FAILED(sessions->GetSession(i,&session))) continue;
             AudioSessionState state=AudioSessionStateInactive;
-            if(FAILED(session->GetState(&state))||state!=AudioSessionStateActive) continue;
+            if(FAILED(session->GetState(&state))||state==AudioSessionStateExpired) continue;
             ComPtr<IAudioSessionControl2> c2;
             if(FAILED(session.As(&c2))||c2->IsSystemSoundsSession()==S_OK) continue;
             DWORD pid=0; if(c2->GetProcessId(&pid)!=S_OK) pid=0;
@@ -18658,6 +18682,9 @@ void RefreshVolumeMixerSessions() {
         return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
     });
     g_volumeMixerSessions=std::move(next);
+    constexpr int kVisibleApps=6;
+    const int maxFirst=std::max(0,static_cast<int>(g_volumeMixerSessions.size())-kVisibleApps);
+    g_volumeMixerFirst=ClampInt(g_volumeMixerFirst,0,maxFirst);
     g_layoutDirty=true;
 }
 
@@ -32030,18 +32057,26 @@ class Renderer {
             smallTextFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             const D2D1_RECT_F track=D2D1::RectF(row.left+10.0f,y+23.0f,row.right-10.0f,y+28.0f);
             DrawAccentTrack(track,Clamp(percent/100.0f,0.0f,1.0f),2.5f);
-            const D2D1_RECT_F hit=D2D1::RectF(track.left-3.0f,y+18.0f,track.right+3.0f,y+33.0f);
+            const D2D1_RECT_F hit=D2D1::RectF(row.left+6.0f,y+17.0f,row.right-6.0f,y+35.0f);
             g_frameVolumeMixerHits.Add(hit,transform,kind,index,track.left,track.right);
         };
         drawSlider(L"System output",state.system.volumePercent,rect.top+43.0f,-1,
                    VolumeMixerHitKind::MasterSlider,state.system.volumeMuted);
-        const int shown=std::min(4,static_cast<int>(g_volumeMixerSessions.size()));
-        if(shown==0){
-            D2D1_RECT_F empty=D2D1::RectF(left+6.0f,rect.top+92.0f,right-6.0f,rect.bottom-14.0f);
+
+        constexpr int kVisibleApps=6;
+        const int total=static_cast<int>(g_volumeMixerSessions.size());
+        const int maxFirst=std::max(0,total-kVisibleApps);
+        g_volumeMixerFirst=ClampInt(g_volumeMixerFirst,0,maxFirst);
+        const int first=g_volumeMixerFirst;
+        const int shown=std::min(kVisibleApps,std::max(0,total-first));
+        const float listTop=rect.top+84.0f;
+        const float rowStride=39.0f;
+        if(total==0){
+            D2D1_RECT_F empty=D2D1::RectF(left+6.0f,listTop,right-6.0f,rect.bottom-14.0f);
             if(textFormat_){
                 textFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                const wchar_t* message=L"No apps are playing audio";
+                const wchar_t* message=L"No app audio sessions yet";
                 mutedBrush_->SetOpacity(0.76f);
                 target_->DrawTextW(message,static_cast<UINT32>(wcslen(message)),textFormat_.Get(),
                                    empty,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -32050,18 +32085,25 @@ class Renderer {
             }
         }else{
             for(int i=0;i<shown;++i){
-                const auto& item=g_volumeMixerSessions[static_cast<size_t>(i)];
+                const int sessionIndex=first+i;
+                const auto& item=g_volumeMixerSessions[static_cast<size_t>(sessionIndex)];
                 const int percent=ClampInt(static_cast<int>(item.level*100.0f+0.5f),0,100);
-                drawSlider(item.name,percent,rect.top+84.0f+i*39.0f,i,
+                drawSlider(item.name,percent,listTop+i*rowStride,sessionIndex,
                            VolumeMixerHitKind::AppSlider,item.muted);
             }
-            if(g_volumeMixerSessions.size()>static_cast<size_t>(shown)){
-                mutedBrush_->SetOpacity(0.55f);
-                const std::wstring more=L"+ "+std::to_wstring(g_volumeMixerSessions.size()-shown)+L" more active apps";
-                D2D1_RECT_F moreRect=D2D1::RectF(left+4.0f,rect.bottom-14.0f,right-4.0f,rect.bottom-2.0f);
-                target_->DrawTextW(more.c_str(),static_cast<UINT32>(more.size()),smallTextFormat_.Get(),
-                                   moreRect,mutedBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
+        }
+        if(total>kVisibleApps){
+            const D2D1_RECT_F scrollTrack=D2D1::RectF(rect.right-8.0f,listTop,rect.right-5.0f,rect.bottom-16.0f);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(scrollTrack,2.0f,2.0f),raisedStrongBrush_.Get());
+            const float trackH=scrollTrack.bottom-scrollTrack.top;
+            const float thumbH=std::max(22.0f,trackH*static_cast<float>(kVisibleApps)/static_cast<float>(total));
+            const float thumbTravel=std::max(0.0f,trackH-thumbH);
+            const float ratio=maxFirst>0?static_cast<float>(first)/static_cast<float>(maxFirst):0.0f;
+            const float thumbTop=scrollTrack.top+thumbTravel*ratio;
+            const D2D1_RECT_F thumb=D2D1::RectF(rect.right-10.0f,thumbTop,rect.right-3.0f,thumbTop+thumbH);
+            target_->FillRoundedRectangle(D2D1::RoundedRect(thumb,3.0f,3.0f),accentBrush_.Get());
+            g_frameVolumeMixerHits.Add(thumb,transform,VolumeMixerHitKind::ScrollThumb,-1,
+                                       0.0f,0.0f,scrollTrack.top,scrollTrack.bottom);
         }
         textBrush_->SetOpacity(0.96f);
         mutedBrush_->SetOpacity(0.75f);
@@ -33669,8 +33711,8 @@ Activity ActivityForKind(IslandKind kind, const Settings& settings, const Shared
             activity.height = 58.0f;
             break;
         case IslandKind::Volume:
-            activity.width=g_volumeMixerOpen.load(std::memory_order_relaxed)?420.0f:300.0f;
-            activity.height=g_volumeMixerOpen.load(std::memory_order_relaxed)?262.0f:54.0f;
+            activity.width=g_volumeMixerOpen.load(std::memory_order_relaxed)?440.0f:300.0f;
+            activity.height=g_volumeMixerOpen.load(std::memory_order_relaxed)?350.0f:54.0f;
             break;
         case IslandKind::Brightness:
             activity.width=300.0f;
@@ -35930,6 +35972,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     g_volumeMixerButtonPressed=true;
                     s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd); return 0;
                 }
+                if(mixerHit.kind==VolumeMixerHitKind::ScrollThumb){
+                    g_volumeMixerScrollDragging=true;
+                    s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd);
+                    UpdateVolumeMixerScroll(yPos); return 0;
+                }
                 if(mixerHit.kind==VolumeMixerHitKind::MasterSlider||mixerHit.kind==VolumeMixerHitKind::AppSlider){
                     g_volumeMixerDragIndex=mixerHit.index;
                     s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd);
@@ -36017,6 +36064,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const int xPos = GET_X_LPARAM(lParam);
             const int yPos = GET_Y_LPARAM(lParam);
 
+            if(g_volumeMixerScrollDragging){
+                if(wParam&MK_LBUTTON) UpdateVolumeMixerScroll(yPos);
+                else{g_volumeMixerScrollDragging=false;if(GetCapture()==hwnd)ReleaseCapture();}
+                return 0;
+            }
             if(g_volumeMixerDragIndex!=-2){
                 if(wParam&MK_LBUTTON){UpdateVolumeMixerSlider(g_volumeMixerDragIndex,xPos);g_layoutDirty=true;}
                 else{g_volumeMixerDragIndex=-2;if(GetCapture()==hwnd)ReleaseCapture();}
@@ -36202,6 +36254,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_quickControlsDrag = 0;
             g_volumeMixerDragIndex=-2;
             g_volumeMixerButtonPressed=false;
+            g_volumeMixerScrollDragging=false;
             break;
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
@@ -36223,6 +36276,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_LBUTTONUP:
             {
+                if(g_volumeMixerScrollDragging){
+                    g_volumeMixerScrollDragging=false;
+                    UpdateVolumeMixerScroll(GET_Y_LPARAM(lParam));
+                    if(GetCapture()==hwnd)ReleaseCapture();
+                    return 0;
+                }
                 if(g_volumeMixerDragIndex!=-2){
                     const int index=std::exchange(g_volumeMixerDragIndex,-2);
                     UpdateVolumeMixerSlider(index,GET_X_LPARAM(lParam));
@@ -36236,6 +36295,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     const VolumeMixerHit clicked=g_volumeMixerHits.Hit(GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam));
                     if(captured&&clicked.kind==VolumeMixerHitKind::Button){
                         if(clicked.index==0){
+                            g_volumeMixerFirst=0;
                             g_volumeMixerOpen.store(true,std::memory_order_relaxed);
                             RefreshVolumeMixerSessions();
                             std::lock_guard lock(g_stateMutex);
@@ -36678,6 +36738,25 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const ULONGLONG wheelNow = GetTickCount64();
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if (delta == 0) return 0;
+
+            if(g_volumeMixerOpen.load(std::memory_order_relaxed)){
+                static int mixerWheelAccum=0;
+                static ULONGLONG mixerWheelLast=0;
+                if(wheelNow-mixerWheelLast>220 ||
+                   (mixerWheelAccum!=0 && ((delta>0)!=(mixerWheelAccum>0)))) mixerWheelAccum=0;
+                mixerWheelLast=wheelNow;
+                mixerWheelAccum+=delta;
+                const int steps=abs(mixerWheelAccum)/WHEEL_DELTA;
+                if(steps>0){
+                    const int consumed=(mixerWheelAccum>0?1:-1)*steps*WHEEL_DELTA;
+                    mixerWheelAccum-=consumed;
+                    constexpr int kVisibleApps=6;
+                    const int maxFirst=std::max(0,static_cast<int>(g_volumeMixerSessions.size())-kVisibleApps);
+                    g_volumeMixerFirst=ClampInt(g_volumeMixerFirst-(consumed>0?steps:-steps),0,maxFirst);
+                    g_layoutDirty=true;
+                }
+                return 0;
+            }
 
             // File Tray: with the cursor over the list, the wheel scrolls it row by row.
             // At the top / bottom edge the list swallows leftover inertia of the same
@@ -37442,7 +37521,8 @@ DWORD WINAPI RenderThreadProc(void*) {
             UpdateBrightnessSnapshot();
             nextBrightnessPoll = now + 0.25;
         }
-        if(g_volumeMixerOpen.load(std::memory_order_relaxed)&&!pollBusy&&now>=nextVolumeMixerRefresh){
+        if(g_volumeMixerOpen.load(std::memory_order_relaxed)&&g_volumeMixerDragIndex==-2&&
+           !g_volumeMixerScrollDragging&&!pollBusy&&now>=nextVolumeMixerRefresh){
             RefreshVolumeMixerSessions();
             nextVolumeMixerRefresh=now+1.5;
         }
