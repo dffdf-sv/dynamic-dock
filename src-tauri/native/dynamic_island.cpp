@@ -20309,8 +20309,13 @@ std::vector<LookupRow> BuildLookupActionRows(const LookupRow& parent) {
             add(9, L"Open", L"Open this Windows search or settings page");
             break;
         case LookupRowKind::Calculator:
-            add(8, L"Copy result", L"Copy the calculated value");
-            add(17, L"Copy expression", L"Copy the original calculation");
+            if (parent.detail.find(L"Currency conversion") != std::wstring::npos) {
+                add(20, L"Convert using latest rate", L"Fetch the latest available reference rate");
+                add(17, L"Copy expression", L"Copy the original conversion");
+            } else {
+                add(8, L"Copy result", L"Copy the calculated value");
+                add(17, L"Copy expression", L"Copy the original calculation");
+            }
             break;
         default:
             add(18, L"Look up information", L"Use dictionary and Wikipedia sources");
@@ -20318,7 +20323,7 @@ std::vector<LookupRow> BuildLookupActionRows(const LookupRow& parent) {
             add(11, L"Search emails", L"Search Windows-indexed email");
             add(12, L"Search calendar", L"Search Windows-indexed events");
             add(13, L"Search contacts", L"Search Windows-indexed contacts");
-            add(14, L"Start Focus session", L"Open the Windows Clock focus timer");
+            add(14, L"Open Clock for Focus", L"Open Windows Clock to its Focus sessions");
             add(15, L"Set an alarm", L"Open Windows Clock alarms");
             add(16, L"Compose email", L"Create a new email draft");
             add(19, L"Create calendar event", L"Open a new calendar event");
@@ -21744,7 +21749,7 @@ void RunLookupAction(HWND hwnd, const LookupRow& action, const LookupRow& parent
             openTarget(target);
             break;
         }
-        case 14: openTarget(L"ms-clock:focus"); break;
+        case 14: openTarget(L"ms-clock:"); break;
         case 15: openTarget(L"ms-clock:alarm"); break;
         case 16: {
             const std::wstring target = L"mailto:?subject=" +
@@ -21755,6 +21760,7 @@ void RunLookupAction(HWND hwnd, const LookupRow& action, const LookupRow& parent
         case 17: CopyTextToClipboard(hwnd, parent.query); break;
         case 18: SubmitLookup(parent.query); break;
         case 19: openTarget(L"ms-outlook://calendar/new"); break;
+        case 20: SubmitLookup(parent.query); break;
         default: break;
     }
 }
