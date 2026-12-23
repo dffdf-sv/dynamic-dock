@@ -8844,8 +8844,10 @@ struct VolumeMixerHitTargets {
             if(h.trackRight<h.trackLeft) std::swap(h.trackLeft,h.trackRight);
         }
         if(trackB>trackT) {
-            h.trackTop=trackT*m._12+rect.left*m._22+m._32;
-            h.trackBottom=trackB*m._12+rect.left*m._22+m._32;
+            // Track coordinates are vertical: transform their Y value with _22
+            // and the hit rectangle's fixed X with _12.
+            h.trackTop=rect.left*m._12+trackT*m._22+m._32;
+            h.trackBottom=rect.left*m._12+trackB*m._22+m._32;
             if(h.trackBottom<h.trackTop) std::swap(h.trackTop,h.trackBottom);
         }
         hits[count++]=h;
