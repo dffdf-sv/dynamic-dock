@@ -20169,6 +20169,26 @@ void ScanLookupFileIndex() {
     addKnownFolder(CSIDL_MYMUSIC);
     addKnownFolder(CSIDL_MYVIDEO);
 
+    // Include personal and work/school OneDrive roots when present. These may
+    // contain cloud-synced documents that are not under the standard libraries.
+    wchar_t profile[MAX_PATH] = {};
+    const DWORD profileLength = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+    if (profileLength > 0 && profileLength < MAX_PATH) {
+        const std::wstring pattern = std::wstring(profile) + L"\\OneDrive*";
+        WIN32_FIND_DATAW oneDriveData{};
+        HANDLE oneDriveSearch = FindFirstFileW(pattern.c_str(), &oneDriveData);
+        if (oneDriveSearch != INVALID_HANDLE_VALUE) {
+            do {
+                if ((oneDriveData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+                    (oneDriveData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue;
+                const std::wstring candidate = std::wstring(profile) + L"\\" + oneDriveData.cFileName;
+                if (std::find(roots.begin(), roots.end(), candidate) == roots.end())
+                    roots.push_back(candidate);
+            } while (FindNextFileW(oneDriveSearch, &oneDriveData));
+            FindClose(oneDriveSearch);
+        }
+    }
+
     std::deque<LookupScanDirectory> pending;
     for (const std::wstring& root : roots) pending.push_back({root, 0});
     std::vector<IndexedLookupFile> found;
@@ -20375,6 +20395,7 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
     // Settings panes are addressable directly through their registered ms-settings: URIs.
     struct SettingShortcut { const wchar_t* terms; const wchar_t* label; const wchar_t* uri; };
     static const SettingShortcut settingShortcuts[] = {
+        {L"settings;system settings;windows settings;control panel", L"Settings home", L"ms-settings:"},
         {L"display;brightness;night light;screen", L"Display settings", L"ms-settings:display"},
         {L"bluetooth", L"Bluetooth settings", L"ms-settings:bluetooth"},
         {L"wifi;wi-fi;network;internet", L"Network & internet settings", L"ms-settings:network"},
