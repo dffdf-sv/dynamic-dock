@@ -8860,17 +8860,7 @@ int g_volumeMixerDragIndex=-2;
 int g_volumeMixerFirst=0;
 bool g_volumeMixerButtonPressed=false;
 bool g_volumeMixerScrollDragging=false;
-void UpdateVolumeMixerScroll(int clientY) {
-    const VolumeMixerHit thumb=g_volumeMixerHits.ScrollThumb();
-    const float thumbH=thumb.bottom-thumb.top;
-    const float travel=(thumb.trackBottom-thumb.trackTop)-thumbH;
-    if(travel<=0.0f) return;
-    const float ratio=Clamp((clientY-thumb.trackTop-thumbH*0.5f)/travel,0.0f,1.0f);
-    constexpr int kVisibleApps=6;
-    const int maxFirst=std::max(0,static_cast<int>(g_volumeMixerSessions.size())-kVisibleApps);
-    g_volumeMixerFirst=ClampInt(static_cast<int>(std::lround(ratio*maxFirst)),0,maxFirst);
-    g_layoutDirty=true;
-}
+void UpdateVolumeMixerScroll(int clientY);
 void RefreshVolumeMixerSessions();
 void UpdateVolumeMixerSlider(int index,int clientX);
 
@@ -9257,6 +9247,23 @@ float Clamp(float v, float lo, float hi) {
 
 int ClampInt(int v, int lo, int hi) {
     return std::max(lo, std::min(hi, v));
+}
+
+// Scrollbar handling is defined after the shared Clamp helpers and globals.
+void UpdateVolumeMixerScroll(int clientY) {
+    const VolumeMixerHit thumb = g_volumeMixerHits.ScrollThumb();
+    const float thumbHeight = thumb.bottom - thumb.top;
+    const float travel = (thumb.trackBottom - thumb.trackTop) - thumbHeight;
+    if (travel <= 0.0f) return;
+
+    const float ratio = Clamp(
+        (clientY - thumb.trackTop - thumbHeight * 0.5f) / travel, 0.0f, 1.0f);
+    constexpr int kVisibleApps = 6;
+    const int maxFirst = std::max(
+        0, static_cast<int>(g_volumeMixerSessions.size()) - kVisibleApps);
+    g_volumeMixerFirst = ClampInt(
+        static_cast<int>(std::lround(ratio * maxFirst)), 0, maxFirst);
+    g_layoutDirty = true;
 }
 
 // ── Lyrics sync offset ───────────────────────────────────────────────────────
