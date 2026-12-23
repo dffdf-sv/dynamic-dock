@@ -18222,17 +18222,22 @@ void UpdateBrightnessSnapshot();
 // Modern laptop panels expose brightness through root\\wmi rather than the
 // legacy \\.\\LCD device. Keep this as a fallback so older devices retain
 // their fast IOCTL path, while newer WMI-backed panels remain adjustable.
+std::atomic<int> g_pendingWmiBrightnessPercent{-1};
+std::atomic<bool> g_wmiBrightnessWorkerRunning{false};
+std::atomic<int> g_brightnessPendingPercent{-1};
+
 bool SetWmiPanelBrightness(int percent) {
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool uninitializeCom = SUCCEEDED(comResult);
     if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) return false;
 
+    bool changed = false;
+    {
     Microsoft::WRL::ComPtr<IWbemLocator> locator;
     Microsoft::WRL::ComPtr<IWbemServices> services;
     Microsoft::WRL::ComPtr<IEnumWbemClassObject> monitors;
     Microsoft::WRL::ComPtr<IWbemClassObject> methodsClass;
     Microsoft::WRL::ComPtr<IWbemClassObject> inputSignature;
-    bool changed = false;
 
     BSTR nameSpace = SysAllocString(L"ROOT\\WMI");
     HRESULT hr = nameSpace
@@ -18271,7 +18276,8 @@ bool SetWmiPanelBrightness(int percent) {
         SysFreeString(language);
         SysFreeString(query);
     }
-    if (SUCCEEDED(hr) && monitors) {
+    BSTR methodName = SysAllocString(L"WmiSetBrightness");
+    if (SUCCEEDED(hr) && monitors && methodName) {
         CoSetProxyBlanket(monitors.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
                           RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
         for (int index = 0; index < 16; ++index) {
@@ -18313,8 +18319,7 @@ bool SetWmiPanelBrightness(int percent) {
 
                 Microsoft::WRL::ComPtr<IWbemClassObject> output;
                 const HRESULT callHr = services->ExecMethod(
-                    path.bstrVal, const_cast<BSTR>(L"WmiSetBrightness"), 0, nullptr,
-                    input.Get(), &output, nullptr);
+                    path.bstrVal, methodName, 0, nullptr, input.Get(), &output, nullptr);
                 if (SUCCEEDED(callHr) && output) {
                     VARIANT returnValue;
                     VariantInit(&returnValue);
@@ -18330,8 +18335,50 @@ bool SetWmiPanelBrightness(int percent) {
         }
     }
 
+    SysFreeString(methodName);
+    }
     if (uninitializeCom) CoUninitialize();
     return changed;
+}
+
+void QueueWmiPanelBrightness(int percent) {
+    g_pendingWmiBrightnessPercent.store(ClampInt(percent, 0, 100), std::memory_order_release);
+    bool expected = false;
+    if (!g_wmiBrightnessWorkerRunning.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    std::thread([] {
+        const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (;;) {
+            const int requested =
+                g_pendingWmiBrightnessPercent.exchange(-1, std::memory_order_acq_rel);
+            if (requested >= 0) {
+                const bool applied = SetWmiPanelBrightness(requested);
+                if (!applied) {
+                    int expectedPercent = requested;
+                    g_brightnessPendingPercent.compare_exchange_strong(
+                        expectedPercent, -1, std::memory_order_acq_rel);
+                    static bool s_loggedWmiFailure = false;
+                    if (!s_loggedWmiFailure) {
+                        s_loggedWmiFailure = true;
+                        Wh_Log(L"Brightness: neither the LCD IOCTL nor WMI could set panel brightness.");
+                    }
+                }
+                if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_NEW_EVENT, 0, 0);
+            }
+
+            g_wmiBrightnessWorkerRunning.store(false, std::memory_order_release);
+            if (g_pendingWmiBrightnessPercent.load(std::memory_order_acquire) < 0) break;
+            expected = false;
+            if (!g_wmiBrightnessWorkerRunning.compare_exchange_strong(
+                    expected, true, std::memory_order_acq_rel)) {
+                break;
+            }
+        }
+        if (SUCCEEDED(comResult)) CoUninitialize();
+    }).detach();
 }
 
 void SetPanelBrightness(int percent) {
@@ -18371,35 +18418,41 @@ void SetPanelBrightness(int percent) {
     }
 
     if (legacySet) {
+        g_brightnessPendingPercent.store(-1, std::memory_order_release);
         UpdateBrightnessSnapshot();
         return;
     }
 
-    if (SetWmiPanelBrightness(percent)) {
-        SYSTEM_POWER_STATUS power{};
-        GetSystemPowerStatus(&power);
-        {
-            std::lock_guard lock(g_stateMutex);
-            g_state.brightness.percent = ClampInt(percent, 0, 100);
-        }
-        g_lastBrightness = ClampInt(percent, 0, 100);
-        g_brightnessPowerSource = power.ACLineStatus;
-        g_brightnessInitialized = true;
-        WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
-        g_layoutDirty = true;
-    } else {
-        static bool s_loggedWmiFailure = false;
-        if (!s_loggedWmiFailure) {
-            s_loggedWmiFailure = true;
-            Wh_Log(L"Brightness: neither the LCD IOCTL nor WMI could set panel brightness.");
-        }
+    const int level = ClampInt(percent, 0, 100);
+    g_brightnessPendingPercent.store(level, std::memory_order_release);
+    {
+        std::lock_guard lock(g_stateMutex);
+        g_state.brightness.percent = level;
     }
+    SYSTEM_POWER_STATUS power{};
+    GetSystemPowerStatus(&power);
+    g_lastBrightness = level;
+    g_brightnessPowerSource = power.ACLineStatus;
+    g_brightnessInitialized = true;
+    WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+    g_layoutDirty = true;
+    QueueWmiPanelBrightness(level);
 }
 
 void UpdateBrightnessSnapshot() {
     SYSTEM_POWER_STATUS power = {};
     GetSystemPowerStatus(&power);
-    const int level = ReadPanelBrightness(power.ACLineStatus != 0);
+    int level = ReadPanelBrightness(power.ACLineStatus != 0);
+    const int pendingLevel = g_brightnessPendingPercent.load(std::memory_order_acquire);
+    if (pendingLevel >= 0) {
+        if (level == pendingLevel) {
+            int expectedPercent = pendingLevel;
+            g_brightnessPendingPercent.compare_exchange_strong(
+                expectedPercent, -1, std::memory_order_acq_rel);
+        } else {
+            level = pendingLevel;
+        }
+    }
     if (level < 0) {
         return;
     }
