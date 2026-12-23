@@ -21407,6 +21407,10 @@ void SubmitLookup(const std::wstring& rawText) {
     }).detach();
 }
 
+void CopyTextToClipboard(HWND hwnd, const std::wstring& text);
+void LaunchLookupApp(HWND hwnd, const LookupRow& row);
+void LaunchLookupAppRecent(HWND hwnd, const LookupRow& row);
+
 void LaunchLookupFile(HWND hwnd, const LookupRow& row) {
     if (row.kind != LookupRowKind::File || row.launchTarget.empty()) return;
     const std::wstring path = row.launchTarget;
@@ -21496,6 +21500,7 @@ LRESULT CALLBACK LookupPreviewWndProc(HWND hwnd, UINT message, WPARAM wParam, LP
 
 void PreviewLookupFile(HWND hwnd, const LookupRow& row) {
     if (row.kind != LookupRowKind::File || row.launchTarget.empty()) return;
+    if (g_lookupPreviewWindow && IsWindow(g_lookupPreviewWindow)) DestroyWindow(g_lookupPreviewWindow);
     const std::wstring path = row.launchTarget;
     const std::wstring clsidText = LookupPreviewHandlerClsid(path);
     if (clsidText.empty()) {
@@ -21551,7 +21556,6 @@ void PreviewLookupFile(HWND hwnd, const LookupRow& row) {
         RegisterClassExW(&wc);
     });
 
-    wchar_t title[MAX_PATH] = L"Quick Look";
     const std::wstring leaf = path.substr(path.find_last_of(L"\\/") == std::wstring::npos
         ? 0 : path.find_last_of(L"\\/") + 1);
     std::wstring windowTitle = L"Quick Look — " + leaf;
@@ -21871,7 +21875,14 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
 
     switch (vk) {
         case VK_ESCAPE:
-            CloseLookupPanel(hwnd);
+            if (ui.actionsOpen) {
+                ui.actionsOpen = false;
+                ui.selected = ui.actionParentIndex;
+                TouchLookupPanel();
+                g_layoutDirty = true;
+            } else {
+                CloseLookupPanel(hwnd);
+            }
             return true;
         case VK_RETURN:
             SubmitLookupSelection(hwnd);
