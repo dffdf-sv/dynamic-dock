@@ -35357,7 +35357,8 @@ bool IsShellBrightnessVolumeOsd(HWND hwnd) {
     if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
     const int screenWidth = info.rcMonitor.right - info.rcMonitor.left;
     const int screenHeight = info.rcMonitor.bottom - info.rcMonitor.top;
-    if (width > screenWidth / 2 || height > screenHeight / 5) return false;
+    if (width > screenWidth / 2 || height > screenHeight / 5 ||
+        width < height * 1.6f) return false;
 
     const int centerX = (rect.left + rect.right) / 2;
     const int screenCenterX = (info.rcMonitor.left + info.rcMonitor.right) / 2;
