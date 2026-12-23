@@ -32,6 +32,7 @@
 #include <ole2.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <shlwapi.h>
 #include <sddl.h>
 #include <setupapi.h>
 #include <devpropdef.h>
@@ -21636,14 +21637,24 @@ void PreviewLookupFile(HWND hwnd, const LookupRow& row) {
         return;
     }
 
-    ComPtr<IInitializeWithFile> initializeWithFile;
-    HRESULT initialized = g_lookupPreviewHandler.As(&initializeWithFile);
-    if (SUCCEEDED(initialized) && initializeWithFile) {
-        initialized = initializeWithFile->Initialize(path.c_str(), STGM_READ);
+    HRESULT initialized = E_NOINTERFACE;
+    ComPtr<IInitializeWithStream> initializeWithStream;
+    if (SUCCEEDED(g_lookupPreviewHandler.As(&initializeWithStream)) && initializeWithStream) {
+        ComPtr<IStream> stream;
+        initialized = SHCreateStreamOnFileEx(path.c_str(), STGM_READ, FILE_ATTRIBUTE_NORMAL,
+                                             FALSE, nullptr, &stream);
+        if (SUCCEEDED(initialized) && stream) {
+            initialized = initializeWithStream->Initialize(stream.Get(), STGM_READ);
+        }
     } else {
-        ComPtr<IPersistFile> persist;
-        initialized = g_lookupPreviewHandler.As(&persist);
-        if (SUCCEEDED(initialized) && persist) initialized = persist->Load(path.c_str(), STGM_READ);
+        ComPtr<IInitializeWithFile> initializeWithFile;
+        if (SUCCEEDED(g_lookupPreviewHandler.As(&initializeWithFile)) && initializeWithFile) {
+            initialized = initializeWithFile->Initialize(path.c_str(), STGM_READ);
+        } else {
+            ComPtr<IPersistFile> persist;
+            initialized = g_lookupPreviewHandler.As(&persist);
+            if (SUCCEEDED(initialized) && persist) initialized = persist->Load(path.c_str(), STGM_READ);
+        }
     }
     if (FAILED(initialized)) {
         g_lookupPreviewHandler.Reset();
