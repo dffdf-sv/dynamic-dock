@@ -8887,6 +8887,7 @@ int g_volumeMixerFirst=0;
 bool g_volumeMixerButtonPressed=false;
 bool g_volumeMixerScrollDragging=false;
 int g_sideOsdDragKind=0;  // 0 idle, 1 system volume, 2 panel brightness
+VolumeMixerHit g_sideOsdDragHit;
 void UpdateSideOsdSlider(int clientY);
 void UpdateVolumeMixerScroll(int clientY);
 void RefreshVolumeMixerSessions();
@@ -9280,7 +9281,26 @@ double NowSeconds() {
 void WakeMountedSideControl(std::atomic<double>& shownAt,
                             std::atomic<double>& visibleUntil) {
     const double now = NowSeconds();
-    shownAt.store(now, std::memory_order_relaxed);
+    const double previousShownAt = shownAt.load(std::memory_order_relaxed);
+    const double previousVisibleUntil = visibleUntil.load(std::memory_order_relaxed);
+
+    // Extend the hold on every key repeat, but don't restart the entrance
+    // animation. If a press arrives during the short exit animation, resume
+    // from its current opacity instead of flashing back to zero or one.
+    if (previousShownAt <= 0.0 || previousVisibleUntil <= now) {
+        shownAt.store(now, std::memory_order_relaxed);
+    } else if (now > previousVisibleUntil - kMountedSideControlFadeOutSeconds) {
+        const auto smoothStep = [](double value) {
+            value = std::clamp(value, 0.0, 1.0);
+            return value * value * (3.0 - 2.0 * value);
+        };
+        const double enter = smoothStep((now - previousShownAt) / kMountedSideControlFadeInSeconds);
+        const double exit = smoothStep((previousVisibleUntil - now) / kMountedSideControlFadeOutSeconds);
+        const double currentOpacity = enter * exit;
+        shownAt.store(now - currentOpacity * kMountedSideControlFadeInSeconds,
+                      std::memory_order_relaxed);
+    }
+
     visibleUntil.store(now + kMountedSideControlVisibleSeconds, std::memory_order_relaxed);
     g_layoutDirty = true;
     // This wakes the renderer if it has parked the transparent overlay after
@@ -9294,8 +9314,12 @@ float MountedSideControlOpacity(double now,
     const double start = shownAt.load(std::memory_order_relaxed);
     const double end = visibleUntil.load(std::memory_order_relaxed);
     if (end <= start || now >= end) return 0.0f;
-    const double fadeIn = std::clamp((now - start) / kMountedSideControlFadeInSeconds, 0.0, 1.0);
-    const double fadeOut = std::clamp((end - now) / kMountedSideControlFadeOutSeconds, 0.0, 1.0);
+    const auto smoothStep = [](double value) {
+        value = std::clamp(value, 0.0, 1.0);
+        return value * value * (3.0 - 2.0 * value);
+    };
+    const double fadeIn = smoothStep((now - start) / kMountedSideControlFadeInSeconds);
+    const double fadeOut = smoothStep((end - now) / kMountedSideControlFadeOutSeconds);
     return static_cast<float>(fadeIn * fadeOut);
 }
 
@@ -12357,9 +12381,9 @@ constexpr float kStageContentWidth = 880.0f;   // content px, multiplied by size
 constexpr float kStageContentHeight = 320.0f;
 
 // Permanently mounted screen-edge controls, measured in device-independent pixels.
-constexpr float kMountedSideControlWidth = 90.0f;
-constexpr float kMountedSideControlHeight = 256.0f;
-constexpr float kMountedSideControlInset = 14.0f;
+constexpr float kMountedSideControlWidth = 108.0f;
+constexpr float kMountedSideControlHeight = 286.0f;
+constexpr float kMountedSideControlInset = 0.0f;
 
 // Set to false to force a full repaint every frame (useful if you ever see ghosting).
 constexpr bool kUseDirtyRect = true;
@@ -18343,10 +18367,18 @@ void SetSystemVolumePercent(int percent) {
 
 void UpdateSideOsdSlider(int clientY) {
     const int dragKind = g_sideOsdDragKind;
-    const VolumeMixerHit hit = g_volumeMixerHits.Find(
-        dragKind == 1 ? VolumeMixerHitKind::SideVolumeSlider
-                      : VolumeMixerHitKind::SideBrightnessSlider);
+    const VolumeMixerHitKind wanted = dragKind == 1
+        ? VolumeMixerHitKind::SideVolumeSlider
+        : VolumeMixerHitKind::SideBrightnessSlider;
+    const VolumeMixerHit hit = g_sideOsdDragHit.kind == wanted
+        ? g_sideOsdDragHit : g_volumeMixerHits.Find(wanted);
     if (hit.trackBottom <= hit.trackTop) return;
+
+    // Keep the edge control mounted for the whole drag, even when the value
+    // is already at a limit and Windows sends no further value-change event.
+    if (dragKind == 1) WakeMountedSideControl(g_volumeSideShownAt, g_volumeSideVisibleUntil);
+    else if (dragKind == 2) WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+
     const float topToBottom = Clamp(
         (static_cast<float>(clientY) - hit.trackTop) /
         std::max(1.0f, hit.trackBottom - hit.trackTop), 0.0f, 1.0f);
@@ -31840,7 +31872,8 @@ class Renderer {
     }
 
     void DrawSideLevelOsd(D2D1_RECT_F rect, const wchar_t* glyph, int percent,
-                          bool muted, bool showMixerButton, float opacity = 1.0f) {
+                          bool muted, bool showMixerButton, float opacity = 1.0f,
+                          bool interactive = true) {
         const float width = rect.right - rect.left;
         const float height = rect.bottom - rect.top;
         if (width < 56.0f || height < 140.0f) return;
@@ -31852,9 +31885,9 @@ class Renderer {
         // The black island surface is supplied by DrawPillSurface. Draw a clean
         // vertical track and fill from the bottom, matching Windows' edge OSD.
         // The taller housing gives the track more usable travel.
-        const float trackTop = rect.top + 56.0f;
-        const float trackBottom = rect.bottom - 79.0f;
-        const float trackWidth = 9.0f;
+        const float trackTop = rect.top + 63.0f;
+        const float trackBottom = rect.bottom - 84.0f;
+        const float trackWidth = 10.0f;
         const D2D1_RECT_F track = D2D1::RectF(
             cx - trackWidth * 0.5f, trackTop, cx + trackWidth * 0.5f, trackBottom);
         ComPtr<ID2D1SolidColorBrush> trackBrush, fillBrush;
@@ -31879,14 +31912,16 @@ class Renderer {
         // Capture presses across the whole centre lane, not just the 8px painted
         // track. This makes the side OSD feel like a draggable Windows slider.
         const D2D1_RECT_F sliderHit = D2D1::RectF(
-            cx - 21.0f, trackTop - 8.0f, cx + 21.0f, trackBottom + 8.0f);
-        D2D1_MATRIX_3X2_F sliderTransform;
-        target_->GetTransform(&sliderTransform);
-        g_frameVolumeMixerHits.Add(
-            sliderHit, sliderTransform,
-            showMixerButton ? VolumeMixerHitKind::SideVolumeSlider
-                            : VolumeMixerHitKind::SideBrightnessSlider,
-            -1, 0.0f, 0.0f, trackTop, trackBottom);
+            cx - 30.0f, trackTop - 12.0f, cx + 30.0f, trackBottom + 12.0f);
+        if (interactive) {
+            D2D1_MATRIX_3X2_F sliderTransform;
+            target_->GetTransform(&sliderTransform);
+            g_frameVolumeMixerHits.Add(
+                sliderHit, sliderTransform,
+                showMixerButton ? VolumeMixerHitKind::SideVolumeSlider
+                                : VolumeMixerHitKind::SideBrightnessSlider,
+                -1, 0.0f, 0.0f, trackTop, trackBottom);
+        }
 
         wchar_t value[12] = {};
         swprintf_s(value, L"%d", percent);
@@ -31916,7 +31951,7 @@ class Renderer {
         }
 
         // Preserve the volume-mixer entry point as a subtle sliders button.
-        if (showMixerButton) {
+        if (showMixerButton && interactive) {
             const D2D1_RECT_F button = D2D1::RectF(
                 rect.right - 30.0f, rect.top + 7.0f, rect.right - 6.0f, rect.top + 31.0f);
             const float by = (button.top + button.bottom) * 0.5f;
@@ -31950,6 +31985,36 @@ class Renderer {
         DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false);
     }
 
+    void DrawMountedSideControlSurface(D2D1_RECT_F rect, bool attachedLeft, float opacity) {
+        const float radius = 25.0f;
+        ID2D1SolidColorBrush* black =
+            AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, opacity));
+        if (!black) return;
+
+        // The outside edge is squared into the display bezel; only the inside
+        // corners stay rounded, like a small vertical notch growing out of the edge.
+        target_->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), black);
+        if (attachedLeft) {
+            target_->FillRectangle(
+                D2D1::RectF(rect.left, rect.top, rect.left + radius, rect.top + radius), black);
+            target_->FillRectangle(
+                D2D1::RectF(rect.left, rect.bottom - radius, rect.left + radius, rect.bottom), black);
+        } else {
+            target_->FillRectangle(
+                D2D1::RectF(rect.right - radius, rect.top, rect.right, rect.top + radius), black);
+            target_->FillRectangle(
+                D2D1::RectF(rect.right - radius, rect.bottom - radius, rect.right, rect.bottom), black);
+        }
+
+        if (ID2D1SolidColorBrush* edge =
+                AcquireBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.075f * opacity))) {
+            const float edgeX = attachedLeft ? rect.right - 0.75f : rect.left + 0.75f;
+            target_->DrawLine(D2D1::Point2F(edgeX, rect.top + radius),
+                              D2D1::Point2F(edgeX, rect.bottom - radius),
+                              edge, 1.0f, RoundStroke());
+        }
+    }
+
     void DrawMountedSideControls(const SharedState& state, const Settings& settings,
                                  int stageWidth, int stageHeight, double now) {
         const float panelHeight = std::min(kMountedSideControlHeight,
@@ -31960,32 +32025,30 @@ class Renderer {
         const float volumeOpacity = settings.volume && g_endpointVolume.Get()
             ? MountedSideControlOpacity(now, g_volumeSideShownAt, g_volumeSideVisibleUntil) : 0.0f;
         if (volumeOpacity > 0.005f) {
+            // Reveal from the left bezel instead of fading a detached floating pill.
+            const float slide = (1.0f - volumeOpacity) * panelWidth;
             const D2D1_RECT_F rect = D2D1::RectF(
-                kMountedSideControlInset, panelTop,
-                kMountedSideControlInset + panelWidth, panelTop + panelHeight);
-            if (ID2D1SolidColorBrush* black =
-                    AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, volumeOpacity))) {
-                target_->FillRoundedRectangle(D2D1::RoundedRect(rect, 34.0f, 34.0f), black);
-            }
+                kMountedSideControlInset - slide, panelTop,
+                kMountedSideControlInset + panelWidth - slide, panelTop + panelHeight);
+            DrawMountedSideControlSurface(rect, true, volumeOpacity);
             const bool muted = state.system.volumeMuted || state.system.volumePercent == 0;
             const wchar_t* glyph = muted ? L"\uE74F"
                 : (usingFluentIcons_ ? L"\uE767" : L"\uE993");
-            DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true, volumeOpacity);
+            DrawSideLevelOsd(rect, glyph, state.system.volumePercent, muted, true,
+                             volumeOpacity, volumeOpacity >= 0.98f);
         }
 
         const float brightnessOpacity = settings.brightness && g_brightnessInitialized
             ? MountedSideControlOpacity(now, g_brightnessSideShownAt, g_brightnessSideVisibleUntil) : 0.0f;
         if (brightnessOpacity > 0.005f) {
-            const float panelLeft = static_cast<float>(stageWidth) -
-                                    kMountedSideControlInset - panelWidth;
+            // The right control mirrors the same bezel-connected spring reveal.
+            const float slide = (1.0f - brightnessOpacity) * panelWidth;
+            const float panelRight = static_cast<float>(stageWidth) - kMountedSideControlInset + slide;
             const D2D1_RECT_F rect = D2D1::RectF(
-                panelLeft, panelTop, panelLeft + panelWidth, panelTop + panelHeight);
-            if (ID2D1SolidColorBrush* black =
-                    AcquireBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, brightnessOpacity))) {
-                target_->FillRoundedRectangle(D2D1::RoundedRect(rect, 34.0f, 34.0f), black);
-            }
+                panelRight - panelWidth, panelTop, panelRight, panelTop + panelHeight);
+            DrawMountedSideControlSurface(rect, false, brightnessOpacity);
             DrawSideLevelOsd(rect, L"\uE706", state.brightness.percent, false, false,
-                             brightnessOpacity);
+                             brightnessOpacity, brightnessOpacity >= 0.98f);
         }
     }
 
@@ -36453,8 +36516,15 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     POINT dp;
                     GetCursorPos(&dp);
                     ScreenToClient(hwnd, &dp);
+                    const VolumeMixerHit hoveredControl =
+                        g_volumeMixerHits.Hit(static_cast<float>(dp.x), static_cast<float>(dp.y));
+                    if (hoveredControl.kind == VolumeMixerHitKind::SideVolumeSlider ||
+                        hoveredControl.kind == VolumeMixerHitKind::SideBrightnessSlider) {
+                        SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+                        return TRUE;
+                    }
                     if (g_micDots.Hit(dp.x, dp.y).r > 0 ||
-                        g_volumeMixerHits.Hit(dp.x, dp.y).kind != VolumeMixerHitKind::None) {
+                        hoveredControl.kind != VolumeMixerHitKind::None) {
                         SetCursor(LoadCursorW(nullptr, IDC_HAND));
                         return TRUE;
                     }
@@ -36543,6 +36613,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (mixerHit.kind == VolumeMixerHitKind::SideVolumeSlider ||
                     mixerHit.kind == VolumeMixerHitKind::SideBrightnessSlider) {
                     g_sideOsdDragKind = mixerHit.kind == VolumeMixerHitKind::SideVolumeSlider ? 1 : 2;
+                    g_sideOsdDragHit = mixerHit;
                     s_touchStartTime = 0;
                     s_trayPressActive = false;
                     SetCapture(hwnd);
@@ -36649,6 +36720,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (wParam & MK_LBUTTON) UpdateSideOsdSlider(yPos);
                 else {
                     g_sideOsdDragKind = 0;
+                    g_sideOsdDragHit = {};
                     if (GetCapture() == hwnd) ReleaseCapture();
                 }
                 return 0;
@@ -36845,6 +36917,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_volumeMixerButtonPressed=false;
             g_volumeMixerScrollDragging=false;
             g_sideOsdDragKind=0;
+            g_sideOsdDragHit={};
             break;
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
@@ -36854,6 +36927,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_volumeMixerButtonPressed=false;
                 g_volumeMixerScrollDragging=false;
                 g_sideOsdDragKind=0;
+                g_sideOsdDragHit={};
                 if (g_scrubbing.exchange(false)) {
                     g_layoutDirty = true;
                 }
@@ -36871,6 +36945,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (g_sideOsdDragKind != 0) {
                     UpdateSideOsdSlider(GET_Y_LPARAM(lParam));
                     g_sideOsdDragKind = 0;
+                    g_sideOsdDragHit = {};
                     if (GetCapture() == hwnd) ReleaseCapture();
                     g_layoutDirty = true;
                     return 0;
