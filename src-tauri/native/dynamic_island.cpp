@@ -18330,8 +18330,6 @@ void QueueWmiBrightnessRead() {
         g_wmiBrightnessReadRunning.store(false, std::memory_order_release);
     }).detach();
 }
-std::atomic<bool> g_wmiBrightnessWorkerRunning{false};
-std::atomic<int> g_brightnessPendingPercent{-1};
 
 bool SetWmiPanelBrightness(int percent) {
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
