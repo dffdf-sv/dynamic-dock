@@ -53,7 +53,8 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - Optional Windows notification integration, subject to Windows permission and API limitations.
 - Separate controls for Windows notifications and Dynamic Dock's own alerts.
 - USB connect/disconnect, battery low/charging, Caps Lock and Num Lock events.
-- Larger left-edge volume and right-edge brightness sliders that wake on their respective hardware keys and fade away after five seconds.
+- Larger left-edge volume and right-edge brightness sliders that wake on their respective hardware keys and fade away after five seconds, including presses at 0% / 100%.
+- The Volume and Brightness modules suppress the compact Explorer-hosted Windows OSD flyouts while enabled; firmware brightness hotkeys are detected through the Shell OSD event as well as standard virtual keys.
 - Camera and microphone activity indicators where Windows exposes reliable activity information.
 - Quiet hours / Do Not Disturb awareness.
 - Per-app notification exclusions.
@@ -78,7 +79,7 @@ Controls should call Windows APIs and show their real state. A visual toggle mus
 - Optional air-quality view.
 - Hardware monitor: CPU, memory, GPU, disk and network.
 - Bluetooth device list and battery levels.
-- Quick Lookup: installed-app launch, WinSCP Recent Sites search and launch, local filename search, plus optional text definitions and summaries. WinSCP search reads saved site names only, not stored passwords or connection settings.
+- Quick Lookup: installed-app launch, WinSCP Recent Sites search and launch, local filename search, plus dictionary/Wiktionary/Wikipedia API definitions and summaries. When the APIs return no result, the result panel offers an Open Google action instead of opening a browser automatically. WinSCP search reads saved site names only, not stored passwords or connection settings.
 
 ## 8. Customisation
 
