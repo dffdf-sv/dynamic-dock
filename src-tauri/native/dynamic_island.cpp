@@ -19562,7 +19562,7 @@ void ScanLookupFileIndex() {
     };
     // Put Downloads first so the cap favours the most common place for files.
     wchar_t* downloads = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(kFolderDownloads, 0, nullptr, &downloads)) && downloads) {
+    if (SUCCEEDED(SHGetKnownFolderPath(TrafficCollect::kFolderDownloads, 0, nullptr, &downloads)) && downloads) {
         const std::wstring candidate(downloads);
         if (candidate.rfind(L"\\", 0) != 0 &&
             std::find(roots.begin(), roots.end(), candidate) == roots.end()) {
