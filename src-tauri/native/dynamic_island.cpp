@@ -36262,6 +36262,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_quickControlsDrag = 0;
                 g_volumeMixerDragIndex=-2;
                 g_volumeMixerButtonPressed=false;
+                g_volumeMixerScrollDragging=false;
                 if (g_scrubbing.exchange(false)) {
                     g_layoutDirty = true;
                 }
