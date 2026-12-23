@@ -18220,10 +18220,116 @@ int ReadPanelBrightness(bool onAc) {
 
 void UpdateBrightnessSnapshot();
 
-// Modern laptop panels expose brightness through root\\wmi rather than the
-// legacy \\.\\LCD device. Keep this as a fallback so older devices retain
-// their fast IOCTL path, while newer WMI-backed panels remain adjustable.
 std::atomic<int> g_pendingWmiBrightnessPercent{-1};
+std::atomic<bool> g_wmiBrightnessWorkerRunning{false};
+std::atomic<int> g_brightnessPendingPercent{-1};
+std::atomic<bool> g_wmiBrightnessReadRunning{false};
+std::atomic<double> g_nextWmiBrightnessReadAt{0.0};
+
+// Modern laptop panels expose brightness through root\\wmi rather than the
+// legacy \\.\\LCD device. These helpers are used only off the input/render
+// path; the side OSD reads the published snapshot without blocking.
+int ReadWmiPanelBrightness() {
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool uninitializeCom = SUCCEEDED(comResult);
+    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) return -1;
+
+    int level = -1;
+    {
+        Microsoft::WRL::ComPtr<IWbemLocator> locator;
+        Microsoft::WRL::ComPtr<IWbemServices> services;
+        Microsoft::WRL::ComPtr<IEnumWbemClassObject> rows;
+        BSTR nameSpace = SysAllocString(L"ROOT\\WMI");
+        HRESULT hr = nameSpace
+            ? CoCreateInstance(__uuidof(WbemLocator), nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(&locator))
+            : E_OUTOFMEMORY;
+        if (SUCCEEDED(hr)) {
+            hr = locator->ConnectServer(nameSpace, nullptr, nullptr, nullptr,
+                                        WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &services);
+        }
+        SysFreeString(nameSpace);
+        if (SUCCEEDED(hr) && services) {
+            CoSetProxyBlanket(services.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                              RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+            BSTR language = SysAllocString(L"WQL");
+            BSTR query = SysAllocString(
+                L"SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active = TRUE");
+            if (language && query) {
+                hr = services->ExecQuery(language, query,
+                    WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &rows);
+            } else {
+                hr = E_OUTOFMEMORY;
+            }
+            SysFreeString(language);
+            SysFreeString(query);
+        }
+        if (SUCCEEDED(hr) && rows) {
+            Microsoft::WRL::ComPtr<IWbemClassObject> monitor;
+            ULONG fetched = 0;
+            if (rows->Next(1800, 1, &monitor, &fetched) == WBEM_S_NO_ERROR &&
+                fetched > 0 && monitor) {
+                VARIANT value;
+                VariantInit(&value);
+                if (SUCCEEDED(monitor->Get(L"CurrentBrightness", 0, &value, nullptr, nullptr))) {
+                    if (value.vt == VT_UI1) level = value.bVal;
+                    else if (value.vt == VT_I1) level = value.cVal;
+                    else if (value.vt == VT_I4) level = value.lVal;
+                    else if (value.vt == VT_UI4) level = static_cast<int>(value.ulVal);
+                    else if (value.vt == VT_BSTR && value.bstrVal) {
+                        level = static_cast<int>(wcstol(value.bstrVal, nullptr, 10));
+                    }
+                }
+                VariantClear(&value);
+            }
+        }
+    }
+    if (uninitializeCom) CoUninitialize();
+    return level < 0 ? -1 : ClampInt(level, 0, 100);
+}
+
+void QueueWmiBrightnessRead() {
+    const double now = NowSeconds();
+    if (now < g_nextWmiBrightnessReadAt.load(std::memory_order_relaxed)) return;
+    bool expected = false;
+    if (!g_wmiBrightnessReadRunning.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel)) return;
+
+    g_nextWmiBrightnessReadAt.store(now + 1.0, std::memory_order_relaxed);
+    std::thread([] {
+        const int readLevel = ReadWmiPanelBrightness();
+        int level = readLevel;
+        if (level >= 0) {
+            const int pending = g_brightnessPendingPercent.load(std::memory_order_acquire);
+            if (pending >= 0) level = pending;
+
+            SYSTEM_POWER_STATUS power{};
+            GetSystemPowerStatus(&power);
+            bool firstSample = false;
+            bool changed = false;
+            {
+                std::lock_guard lock(g_stateMutex);
+                firstSample = !g_brightnessInitialized;
+                changed = g_brightnessInitialized &&
+                          level != g_lastBrightness &&
+                          power.ACLineStatus == g_brightnessPowerSource;
+                g_state.brightness.percent = level;
+                g_lastBrightness = level;
+                g_brightnessPowerSource = power.ACLineStatus;
+                g_brightnessInitialized = true;
+            }
+            if ((firstSample || changed) && CurrentSettings()->brightness) {
+                WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+            }
+            g_layoutDirty = true;
+            if (HWND hwnd = g_hwnd) PostMessageW(hwnd, WM_APP_NEW_EVENT, 0, 0);
+            g_nextWmiBrightnessReadAt.store(NowSeconds() + 1.0, std::memory_order_relaxed);
+        } else {
+            g_nextWmiBrightnessReadAt.store(NowSeconds() + 5.0, std::memory_order_relaxed);
+        }
+        g_wmiBrightnessReadRunning.store(false, std::memory_order_release);
+    }).detach();
+}
 std::atomic<bool> g_wmiBrightnessWorkerRunning{false};
 std::atomic<int> g_brightnessPendingPercent{-1};
 
@@ -18444,6 +18550,10 @@ void UpdateBrightnessSnapshot() {
     SYSTEM_POWER_STATUS power = {};
     GetSystemPowerStatus(&power);
     int level = ReadPanelBrightness(power.ACLineStatus != 0);
+    if (level < 0) {
+        QueueWmiBrightnessRead();
+        return;
+    }
     const int pendingLevel = g_brightnessPendingPercent.load(std::memory_order_acquire);
     if (pendingLevel >= 0) {
         if (level == pendingLevel) {
@@ -35210,6 +35320,81 @@ constexpr UINT WM_APP_CAPSLOCK = WM_APP + 0x444;
 HHOOK g_keyboardHook = nullptr;
 HANDLE g_keyboardThread = nullptr;
 DWORD g_keyboardThreadId = 0;
+std::atomic<uint64_t> g_lastVolumeKeyAt{0};
+std::atomic<uint64_t> g_lastBrightnessKeyAt{0};
+
+bool IsShellBrightnessVolumeOsd(HWND hwnd) {
+    if (!hwnd) return false;
+
+    // The Windows 11 brightness/volume flyout is hosted by Explorer in
+    // XamlExplorerHostIslandWindow. Windows 10 used NativeHWNDHost.
+    wchar_t className[128] = {};
+    if (!GetClassNameW(hwnd, className, ARRAYSIZE(className))) return false;
+    const bool knownHost =
+        _wcsicmp(className, L"XamlExplorerHostIslandWindow") == 0 ||
+        _wcsicmp(className, L"NativeHWNDHost") == 0;
+    if (!knownHost) return false;
+
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    DWORD shellPid = 0;
+    if (!taskbar || GetWindowThreadProcessId(taskbar, &shellPid) == 0) return false;
+    DWORD windowPid = 0;
+    GetWindowThreadProcessId(hwnd, &windowPid);
+    if (windowPid == 0 || windowPid != shellPid) return false;
+
+    RECT rect{};
+    if (!GetWindowRect(hwnd, &rect)) return false;
+    const int width = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0) return false;
+
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
+    const int screenWidth = info.rcMonitor.right - info.rcMonitor.left;
+    const int screenHeight = info.rcMonitor.bottom - info.rcMonitor.top;
+    if (width > screenWidth / 2 || height > screenHeight / 5) return false;
+
+    const int centerX = (rect.left + rect.right) / 2;
+    const int screenCenterX = (info.rcMonitor.left + info.rcMonitor.right) / 2;
+    const int bottomGap = info.rcMonitor.bottom - rect.bottom;
+    // The system OSD is a compact, bottom-centred flyout. This avoids hiding
+    // unrelated Explorer/XAML windows such as Quick Settings or task view.
+    return std::abs(centerX - screenCenterX) <= screenWidth / 4 &&
+           bottomGap >= -height && bottomGap <= screenHeight / 3;
+}
+
+void CALLBACK SystemOsdWindowShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object,
+                                   LONG child, DWORD, DWORD) {
+    if (event != EVENT_OBJECT_SHOW || object != OBJID_WINDOW || child != CHILDID_SELF ||
+        !IsShellBrightnessVolumeOsd(hwnd)) return;
+
+    const auto settings = CurrentSettings();
+    if (!settings || (!settings->volume && !settings->brightness)) return;
+
+    const uint64_t now = GetTickCount64();
+    const uint64_t volumeAt = g_lastVolumeKeyAt.load(std::memory_order_relaxed);
+    const uint64_t brightnessAt = g_lastBrightnessKeyAt.load(std::memory_order_relaxed);
+    const bool recentVolume = volumeAt != 0 && now >= volumeAt && now - volumeAt < 1600;
+    const bool recentBrightness =
+        brightnessAt != 0 && now >= brightnessAt && now - brightnessAt < 2000;
+
+    if (settings->volume && recentVolume &&
+        (!recentBrightness || volumeAt >= brightnessAt)) {
+        WakeMountedSideControl(g_volumeSideShownAt, g_volumeSideVisibleUntil);
+    } else if (settings->brightness) {
+        // Firmware brightness keys often arrive as VK 0xFF (or no usable
+        // brightness VK at all). The OSD event is the reliable signal, including
+        // at 0% / 100% when Windows reports no value change.
+        WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+        QueueWmiBrightnessRead();
+    } else if (settings->volume) {
+        WakeMountedSideControl(g_volumeSideShownAt, g_volumeSideVisibleUntil);
+    }
+
+    // Hide the actual Explorer-owned popup, not just the key that usually caused it.
+    ShowWindowAsync(hwnd, SW_HIDE);
+}
 
 // Deliberately does nothing but forward the event.
 //
@@ -35254,12 +35439,29 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             const bool brightnessKey = key == VK_BRIGHTNESS_UP || key == VK_BRIGHTNESS_DOWN;
             const bool wanted = settings && ((volumeKey && settings->volume) ||
                                              (brightnessKey && settings->brightness));
+            if (keyDown && volumeKey && settings && settings->volume) {
+                g_lastVolumeKeyAt.store(GetTickCount64(), std::memory_order_relaxed);
+            }
+            if (keyDown && brightnessKey && settings && settings->brightness) {
+                g_lastBrightnessKeyAt.store(GetTickCount64(), std::memory_order_relaxed);
+            }
+
+            // Many laptop Fn-brightness keys report VK 0xFF, so they cannot be
+            // consumed as VK_BRIGHTNESS_UP/DOWN. Remember the press, wake the
+            // edge control even at a limit, and let the brightness/OSD watchers
+            // pick up the firmware change.
+            if (keyDown && key == 0xFF && settings && settings->brightness) {
+                g_lastBrightnessKeyAt.store(GetTickCount64(), std::memory_order_relaxed);
+                WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
+                QueueWmiBrightnessRead();
+            }
+
             if (wanted) {
                 if (keyDown) {
                     if (HWND hwnd = g_hwnd) {
                         if (PostMessageW(hwnd, WM_APP_SYSTEM_CONTROL, key, 0)) {
-                            // Consume both halves of the hardware-key sequence so
-                            // Shell cannot show its duplicate volume / brightness OSD.
+                            // Consume standard media/brightness keys; firmware
+                            // VK 0xFF events are deliberately left to the driver.
                             return 1;
                         }
                     }
@@ -35297,8 +35499,40 @@ DWORD WINAPI KeyboardThreadProc(void*) {
 
     lastLockToggles = ReadLockToggles();
     bool quit = false;
+    HWINEVENTHOOK osdShowHook = nullptr;
+    DWORD osdExplorerPid = 0;
+    uint64_t nextOsdHookCheck = 0;
     while (!quit && WaitForSingleObject(g_stopEvent, 0) == WAIT_TIMEOUT) {
         const bool wanted = KeyboardHookWanted();
+        const uint64_t nowTick = GetTickCount64();
+        if (nowTick >= nextOsdHookCheck) {
+            const auto settings = CurrentSettings();
+            const bool wantOsd = settings && (settings->volume || settings->brightness);
+            DWORD currentExplorerPid = 0;
+            if (wantOsd) {
+                HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+                if (taskbar) GetWindowThreadProcessId(taskbar, &currentExplorerPid);
+            }
+            if (!wantOsd) currentExplorerPid = 0;
+            if (currentExplorerPid != osdExplorerPid ||
+                (currentExplorerPid != 0 && !osdShowHook)) {
+                if (osdShowHook) {
+                    UnhookWinEvent(osdShowHook);
+                    osdShowHook = nullptr;
+                }
+                osdExplorerPid = currentExplorerPid;
+                if (osdExplorerPid != 0) {
+                    osdShowHook = SetWinEventHook(
+                        EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, SystemOsdWindowShown,
+                        osdExplorerPid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                    if (!osdShowHook) {
+                        Wh_Log(L"System OSD watcher unavailable (%lu).", GetLastError());
+                    }
+                }
+            }
+            nextOsdHookCheck = nowTick + 3000;
+        }
+
         if (wanted && !g_keyboardHook) {
             g_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, nullptr, 0);
             if (!g_keyboardHook) {
@@ -35335,6 +35569,10 @@ DWORD WINAPI KeyboardThreadProc(void*) {
     if (g_keyboardHook) {
         UnhookWindowsHookEx(g_keyboardHook);
         g_keyboardHook = nullptr;
+    }
+    if (osdShowHook) {
+        UnhookWinEvent(osdShowHook);
+        osdShowHook = nullptr;
     }
     return 0;
 }
@@ -37084,12 +37322,22 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_APP_SYSTEM_CONTROL: {
             const DWORD key = static_cast<DWORD>(wParam);
             if (key == VK_VOLUME_UP || key == VK_VOLUME_DOWN || key == VK_VOLUME_MUTE) {
+                WakeMountedSideControl(g_volumeSideShownAt, g_volumeSideVisibleUntil);
                 AdjustSystemVolumeForKey(key);
             } else if (key == VK_BRIGHTNESS_UP || key == VK_BRIGHTNESS_DOWN) {
+                WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
                 SYSTEM_POWER_STATUS power{};
                 GetSystemPowerStatus(&power);
-                const int current = ReadPanelBrightness(power.ACLineStatus != 0);
-                if (current >= 0) SetPanelBrightness(current + (key == VK_BRIGHTNESS_UP ? 5 : -5));
+                int current = ReadPanelBrightness(power.ACLineStatus != 0);
+                if (current < 0 && g_brightnessInitialized) {
+                    std::lock_guard lock(g_stateMutex);
+                    current = g_state.brightness.percent;
+                }
+                if (current >= 0) {
+                    SetPanelBrightness(current + (key == VK_BRIGHTNESS_UP ? 5 : -5));
+                } else {
+                    QueueWmiBrightnessRead();
+                }
             }
             return 0;
         }
