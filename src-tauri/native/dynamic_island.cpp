@@ -9290,12 +9290,10 @@ void WakeMountedSideControl(std::atomic<double>& shownAt,
     if (previousShownAt <= 0.0 || previousVisibleUntil <= now) {
         shownAt.store(now, std::memory_order_relaxed);
     } else if (now > previousVisibleUntil - kMountedSideControlFadeOutSeconds) {
-        const auto smoothStep = [](double value) {
-            value = std::clamp(value, 0.0, 1.0);
-            return value * value * (3.0 - 2.0 * value);
-        };
-        const double enter = smoothStep((now - previousShownAt) / kMountedSideControlFadeInSeconds);
-        const double exit = smoothStep((previousVisibleUntil - now) / kMountedSideControlFadeOutSeconds);
+        const double enter = std::clamp(
+            (now - previousShownAt) / kMountedSideControlFadeInSeconds, 0.0, 1.0);
+        const double exit = std::clamp(
+            (previousVisibleUntil - now) / kMountedSideControlFadeOutSeconds, 0.0, 1.0);
         const double currentOpacity = enter * exit;
         shownAt.store(now - currentOpacity * kMountedSideControlFadeInSeconds,
                       std::memory_order_relaxed);
@@ -9314,12 +9312,10 @@ float MountedSideControlOpacity(double now,
     const double start = shownAt.load(std::memory_order_relaxed);
     const double end = visibleUntil.load(std::memory_order_relaxed);
     if (end <= start || now >= end) return 0.0f;
-    const auto smoothStep = [](double value) {
-        value = std::clamp(value, 0.0, 1.0);
-        return value * value * (3.0 - 2.0 * value);
-    };
-    const double fadeIn = smoothStep((now - start) / kMountedSideControlFadeInSeconds);
-    const double fadeOut = smoothStep((end - now) / kMountedSideControlFadeOutSeconds);
+    const double fadeIn = std::clamp(
+        (now - start) / kMountedSideControlFadeInSeconds, 0.0, 1.0);
+    const double fadeOut = std::clamp(
+        (end - now) / kMountedSideControlFadeOutSeconds, 0.0, 1.0);
     return static_cast<float>(fadeIn * fadeOut);
 }
 
@@ -32028,7 +32024,9 @@ class Renderer {
             ? MountedSideControlOpacity(now, g_volumeSideShownAt, g_volumeSideVisibleUntil) : 0.0f;
         if (volumeOpacity > 0.005f) {
             // Reveal from the left bezel instead of fading a detached floating pill.
-            const float slide = (1.0f - volumeOpacity) * panelWidth;
+            const float volumeMotion = volumeOpacity * volumeOpacity *
+                                       (3.0f - 2.0f * volumeOpacity);
+            const float slide = (1.0f - volumeMotion) * panelWidth;
             const D2D1_RECT_F rect = D2D1::RectF(
                 kMountedSideControlInset - slide, panelTop,
                 kMountedSideControlInset + panelWidth - slide, panelTop + panelHeight);
@@ -32044,7 +32042,9 @@ class Renderer {
             ? MountedSideControlOpacity(now, g_brightnessSideShownAt, g_brightnessSideVisibleUntil) : 0.0f;
         if (brightnessOpacity > 0.005f) {
             // The right control mirrors the same bezel-connected spring reveal.
-            const float slide = (1.0f - brightnessOpacity) * panelWidth;
+            const float brightnessMotion = brightnessOpacity * brightnessOpacity *
+                                           (3.0f - 2.0f * brightnessOpacity);
+            const float slide = (1.0f - brightnessMotion) * panelWidth;
             const float panelRight = static_cast<float>(stageWidth) - kMountedSideControlInset + slide;
             const D2D1_RECT_F rect = D2D1::RectF(
                 panelRight - panelWidth, panelTop, panelRight, panelTop + panelHeight);
