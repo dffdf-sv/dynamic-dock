@@ -19186,14 +19186,127 @@ void CaptureClipboard(HWND hwnd) {
 // ── Quick Lookup panel: rows + hit testing ───────────────────────────────────
 // Shared by the renderer (what to draw) and the window procedure (what a click or
 // Enter means) so the two can never disagree about which row is which.
-enum class LookupRowKind { Typed, Clipboard, Recent };
+enum class LookupRowKind { Typed, Clipboard, Recent, App };
 
 struct LookupRow {
     LookupRowKind kind = LookupRowKind::Recent;
-    std::wstring query;   // what Enter / a click looks up
+    std::wstring query;
     std::wstring label;
     std::wstring detail;
+    std::wstring launchTarget;
 };
+
+struct InstalledLookupApp {
+    std::wstring name;
+    std::wstring launchTarget;
+};
+
+std::mutex g_installedLookupAppsMutex;
+std::vector<InstalledLookupApp> g_installedLookupApps;
+std::atomic<bool> g_installedLookupAppsLoaded{false};
+
+std::wstring LookupShellNameToWide(const STRRET& value, PCUITEMID_CHILD child) {
+    if (value.uType == STRRET_WSTR) {
+        return value.pOleStr ? std::wstring(value.pOleStr) : std::wstring();
+    }
+    const char* text = nullptr;
+    if (value.uType == STRRET_CSTR) text = value.cStr;
+    else if (value.uType == STRRET_OFFSET && child) {
+        text = reinterpret_cast<const char*>(child) + value.uOffset;
+    }
+    if (!text || !*text) return {};
+    const int length = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
+    if (length <= 1) return {};
+    std::wstring result(static_cast<size_t>(length), L'\\0');
+    MultiByteToWideChar(CP_ACP, 0, text, -1, result.data(), length);
+    result.resize(static_cast<size_t>(length - 1));
+    return result;
+}
+
+void RefreshInstalledLookupApps() {
+    if (g_installedLookupAppsLoaded.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> guard(g_installedLookupAppsMutex);
+    if (g_installedLookupAppsLoaded.load(std::memory_order_relaxed)) return;
+
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool uninitializeCom = SUCCEEDED(comResult);
+    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) {
+        g_installedLookupAppsLoaded.store(true, std::memory_order_release);
+        return;
+    }
+
+    static const KNOWNFOLDERID kAppsFolderId =
+        {0x1e87508d, 0x89c2, 0x42f0, {0x8a, 0x7e, 0x64, 0x5a, 0x0f, 0x50, 0xca, 0x58}};
+    PIDLIST_ABSOLUTE folderPidl = nullptr;
+    ComPtr<IShellFolder> appsFolder;
+    ComPtr<IEnumIDList> enumeration;
+    if (SUCCEEDED(SHGetKnownFolderIDList(kAppsFolderId, KF_FLAG_DEFAULT, nullptr, &folderPidl)) &&
+        folderPidl &&
+        SUCCEEDED(SHBindToObject(nullptr, folderPidl, nullptr, IID_PPV_ARGS(&appsFolder))) &&
+        appsFolder &&
+        SUCCEEDED(appsFolder->EnumObjects(nullptr, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS,
+                                          &enumeration)) &&
+        enumeration) {
+        std::vector<InstalledLookupApp> found;
+        PITEMID_CHILD child = nullptr;
+        ULONG fetched = 0;
+        while (enumeration->Next(1, &child, &fetched) == S_OK && fetched == 1) {
+            STRRET displayName{};
+            std::wstring name;
+            if (SUCCEEDED(appsFolder->GetDisplayNameOf(child, SHGDN_NORMAL, &displayName))) {
+                name = LookupShellNameToWide(displayName, child);
+                if (displayName.uType == STRRET_WSTR && displayName.pOleStr) {
+                    CoTaskMemFree(displayName.pOleStr);
+                }
+            }
+
+            PIDLIST_ABSOLUTE absolutePidl = ILCombine(folderPidl, child);
+            PWSTR parsingName = nullptr;
+            std::wstring launchTarget;
+            if (absolutePidl &&
+                SUCCEEDED(SHGetNameFromIDList(absolutePidl, SIGDN_DESKTOPABSOLUTEPARSING,
+                                              &parsingName)) &&
+                parsingName) {
+                launchTarget = parsingName;
+                CoTaskMemFree(parsingName);
+            }
+            if (absolutePidl) ILFree(absolutePidl);
+            ILFree(child);
+            child = nullptr;
+
+            if (name.empty() || launchTarget.empty()) continue;
+            const std::wstring lower = ToLowerCopy(name);
+            if (lower == L"uninstall" || lower == L"help" || lower == L"readme") continue;
+            found.push_back({std::move(name), std::move(launchTarget)});
+        }
+        std::sort(found.begin(), found.end(), [](const InstalledLookupApp& a,
+                                                 const InstalledLookupApp& b) {
+            return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+        });
+        for (size_t i = 1; i < found.size();) {
+            if (_wcsicmp(found[i - 1].name.c_str(), found[i].name.c_str()) == 0) {
+                found.erase(found.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+        g_installedLookupApps = std::move(found);
+    }
+    if (folderPidl) ILFree(folderPidl);
+    if (uninitializeCom) CoUninitialize();
+    g_installedLookupAppsLoaded.store(true, std::memory_order_release);
+}
+
+int InstalledAppMatchScore(const std::wstring& appName, const std::wstring& needle) {
+    if (needle.empty()) return 1000;
+    if (appName == needle) return 0;
+    if (appName.rfind(needle, 0) == 0) return 1;
+    const size_t at = appName.find(needle);
+    if (at == std::wstring::npos) return 1000;
+    if (at == 0 || iswspace(appName[at - 1]) || appName[at - 1] == L'-' ||
+        appName[at - 1] == L'_' || appName[at - 1] == L'(') return 2;
+    return 3;
+}
 
 std::wstring LookupTypedQuery(const LookupUiState& ui) {
     const size_t a = ui.text.find_first_not_of(L" \t");
@@ -19225,8 +19338,24 @@ std::vector<LookupRow> BuildLookupRows(const std::vector<LookupRecent>& recents,
         return rows;
     }
 
-    rows.push_back({LookupRowKind::Typed, typed, typed, std::wstring()});
     const std::wstring needle = ToLowerCopy(typed);
+    std::vector<std::pair<int, size_t>> appMatches;
+    {
+        std::lock_guard<std::mutex> guard(g_installedLookupAppsMutex);
+        for (size_t i = 0; i < g_installedLookupApps.size(); ++i) {
+            const int score = InstalledAppMatchScore(ToLowerCopy(g_installedLookupApps[i].name), needle);
+            if (score < 1000) appMatches.emplace_back(score, i);
+        }
+        std::stable_sort(appMatches.begin(), appMatches.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        const size_t appLimit = std::min<size_t>(3, appMatches.size());
+        for (size_t i = 0; i < appLimit && rows.size() < cap - 1; ++i) {
+            const auto& app = g_installedLookupApps[appMatches[i].second];
+            rows.push_back({LookupRowKind::App, std::wstring(), app.name, L"App", app.launchTarget});
+        }
+    }
+
+    rows.push_back({LookupRowKind::Typed, typed, typed, std::wstring()});
     for (const LookupRecent& r : recents) {
         if (rows.size() >= cap) break;
         const std::wstring q = ToLowerCopy(r.query);
@@ -20135,12 +20264,26 @@ void SubmitLookup(const std::wstring& rawText) {
     }).detach();
 }
 
-void SubmitLookupSelection() {
+void LaunchLookupApp(HWND hwnd, const LookupRow& row) {
+    if (row.kind != LookupRowKind::App || row.launchTarget.empty()) return;
+    const std::wstring target = row.launchTarget;
+    CloseLookupPanel(hwnd);
+    SHELLEXECUTEINFOW launch{sizeof(launch)};
+    launch.fMask = SEE_MASK_NOASYNC;
+    launch.lpVerb = L"open";
+    launch.lpFile = target.c_str();
+    launch.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&launch);
+}
+
+void SubmitLookupSelection(HWND hwnd) {
     LookupStatus status = LookupStatus::Search;
     const std::vector<LookupRow> rows = CurrentLookupRows(&status);
     if (status == LookupStatus::Search && !rows.empty()) {
         const int idx = ClampInt(g_lookupUi.selected, 0, static_cast<int>(rows.size()) - 1);
-        SubmitLookup(rows[static_cast<size_t>(idx)].query);
+        const LookupRow& row = rows[static_cast<size_t>(idx)];
+        if (row.kind == LookupRowKind::App) LaunchLookupApp(hwnd, row);
+        else SubmitLookup(row.query);
     } else {
         SubmitLookup(g_lookupUi.text);
     }
@@ -20242,6 +20385,10 @@ void StartQuickLookup(HWND hwnd) {
         return;
     }
 
+    // Populate the same registered-app catalogue used by Windows Start search.
+    // It is cached for the life of this process so keystrokes never scan disk.
+    RefreshInstalledLookupApps();
+
     // Clipboard text is only offered as a suggestion row; nothing is sent anywhere yet.
     std::wstring clip = QuickLookup::NormalizeQuery(ReadClipboardText(hwnd));
     if (clip.size() > QuickLookup::kMaxQueryChars) {
@@ -20275,7 +20422,7 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
             CloseLookupPanel(hwnd);
             return true;
         case VK_RETURN:
-            SubmitLookupSelection();
+            SubmitLookupSelection(hwnd);
             return true;
         case VK_UP:
         case VK_DOWN: {
@@ -20390,7 +20537,9 @@ bool HandleLookupClick(int x, int y) {
         }
         const int row = LookupRowAtContentPoint(pt, static_cast<int>(rows.size()), header);
         if (row >= 0) {
-            SubmitLookup(rows[static_cast<size_t>(row)].query);
+            const LookupRow& selected = rows[static_cast<size_t>(row)];
+            if (selected.kind == LookupRowKind::App) LaunchLookupApp(g_hwnd, selected);
+            else SubmitLookup(selected.query);
             return true;
         }
     }
@@ -32847,7 +32996,7 @@ class Renderer {
         return roundStroke_.Get();
     }
 
-    // kind: 0 magnifier, 1 history clock, 2 clipboard, 3 return arrow.
+    // kind: 0 magnifier, 1 history clock, 2 clipboard, 3 return arrow, 4 app.
     void DrawLookupGlyph(D2D1_POINT_2F c, float s, int kind, ID2D1Brush* brush) {
         ID2D1StrokeStyle* round = RoundStroke();
         const float stroke = std::max(1.3f, 0.10f * s);
@@ -32867,6 +33016,20 @@ class Renderer {
                 target_->DrawEllipse(D2D1::Ellipse(c, r, r), brush, stroke, round);
                 target_->DrawLine(P(c.x, c.y - 0.22f * s), c, brush, stroke, round);
                 target_->DrawLine(c, P(c.x + 0.17f * s, c.y + 0.10f * s), brush, stroke, round);
+                break;
+            }
+            case 4: {
+                const float tile = 0.30f * s;
+                const float gap = 0.08f * s;
+                for (int row = 0; row < 2; ++row) {
+                    for (int col = 0; col < 2; ++col) {
+                        const float x = c.x + (col == 0 ? -tile - gap * 0.5f : gap * 0.5f);
+                        const float y = c.y + (row == 0 ? -tile - gap * 0.5f : gap * 0.5f);
+                        target_->FillRoundedRectangle(
+                            D2D1::RoundedRect(D2D1::RectF(x, y, x + tile, y + tile),
+                                              0.08f * s, 0.08f * s), brush);
+                    }
+                }
                 break;
             }
             case 2: {
@@ -32946,7 +33109,7 @@ class Renderer {
                                      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         DWRITE_TEXT_METRICS tm{};
         if (ui.text.empty()) {
-            auto hint = MakeLineLayout(Loc(L"Search a word or phrase"), textFormat_.Get(), 4096.0f, &tm);
+            auto hint = MakeLineLayout(Loc(L"Search apps, settings, and documents"), textFormat_.Get(), 4096.0f, &tm);
             if (hint) {
                 mutedBrush_->SetOpacity(0.50f);
                 target_->DrawTextLayout(D2D1::Point2F(areaLeft + 6.0f, midY - tm.height * 0.5f),
@@ -33034,9 +33197,10 @@ class Renderer {
             }
 
             const int glyph = row.kind == LookupRowKind::Typed ? 0
-                              : row.kind == LookupRowKind::Clipboard ? 2 : 1;
-            ID2D1SolidColorBrush* glyphBrush = (row.kind == LookupRowKind::Recent) ? mutedBrush_.Get()
-                                                                                    : accentBrush_.Get();
+                              : row.kind == LookupRowKind::Clipboard ? 2
+                              : row.kind == LookupRowKind::App ? 4 : 1;
+            ID2D1SolidColorBrush* glyphBrush = (row.kind == LookupRowKind::Recent)
+                ? mutedBrush_.Get() : accentBrush_.Get();
             glyphBrush->SetOpacity(row.kind == LookupRowKind::Recent ? 0.70f : 0.92f);
             DrawLookupGlyph(D2D1::Point2F(rr.left + 17.0f, midY), 14.0f, glyph, glyphBrush);
             glyphBrush->SetOpacity(row.kind == LookupRowKind::Recent ? 0.75f : 1.0f);
