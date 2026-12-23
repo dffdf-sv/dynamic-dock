@@ -18288,9 +18288,9 @@ int ReadWmiPanelBrightness() {
     return level < 0 ? -1 : ClampInt(level, 0, 100);
 }
 
-void QueueWmiBrightnessRead() {
+void QueueWmiBrightnessRead(bool force = false) {
     const double now = NowSeconds();
-    if (now < g_nextWmiBrightnessReadAt.load(std::memory_order_relaxed)) return;
+    if (!force && now < g_nextWmiBrightnessReadAt.load(std::memory_order_relaxed)) return;
     bool expected = false;
     if (!g_wmiBrightnessReadRunning.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel)) return;
@@ -35364,11 +35364,10 @@ bool IsShellBrightnessVolumeOsd(HWND hwnd) {
 
 void CALLBACK SystemOsdWindowShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object,
                                    LONG child, DWORD, DWORD) {
-    if (event != EVENT_OBJECT_SHOW || object != OBJID_WINDOW || child != CHILDID_SELF ||
-        !IsShellBrightnessVolumeOsd(hwnd)) return;
-
+    if (event != EVENT_OBJECT_SHOW || object != OBJID_WINDOW || child != CHILDID_SELF) return;
     const auto settings = CurrentSettings();
-    if (!settings || (!settings->volume && !settings->brightness)) return;
+    if (!settings || (!settings->volume && !settings->brightness) ||
+        !IsShellBrightnessVolumeOsd(hwnd)) return;
 
     const uint64_t now = GetTickCount64();
     const uint64_t volumeAt = g_lastVolumeKeyAt.load(std::memory_order_relaxed);
@@ -35385,7 +35384,7 @@ void CALLBACK SystemOsdWindowShown(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG o
         // brightness VK at all). The OSD event is the reliable signal, including
         // at 0% / 100% when Windows reports no value change.
         WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
-        QueueWmiBrightnessRead();
+        QueueWmiBrightnessRead(true);
     } else if (settings->volume) {
         WakeMountedSideControl(g_volumeSideShownAt, g_volumeSideVisibleUntil);
     }
@@ -35451,7 +35450,7 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             if (keyDown && key == 0xFF && settings && settings->brightness) {
                 g_lastBrightnessKeyAt.store(GetTickCount64(), std::memory_order_relaxed);
                 WakeMountedSideControl(g_brightnessSideShownAt, g_brightnessSideVisibleUntil);
-                QueueWmiBrightnessRead();
+                QueueWmiBrightnessRead(true);
             }
 
             if (wanted) {
@@ -35528,7 +35527,7 @@ DWORD WINAPI KeyboardThreadProc(void*) {
                     }
                 }
             }
-            nextOsdHookCheck = nowTick + 3000;
+            nextOsdHookCheck = nowTick + 1000;
         }
 
         if (wanted && !g_keyboardHook) {
@@ -37334,7 +37333,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (current >= 0) {
                     SetPanelBrightness(current + (key == VK_BRIGHTNESS_UP ? 5 : -5));
                 } else {
-                    QueueWmiBrightnessRead();
+                    QueueWmiBrightnessRead(true);
                 }
             }
             return 0;
