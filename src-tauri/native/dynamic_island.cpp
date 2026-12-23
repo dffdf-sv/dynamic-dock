@@ -8795,7 +8795,10 @@ struct VolumeMixerSession {
     bool muted = false;
     ComPtr<ISimpleAudioVolume> volume;
 };
-enum class VolumeMixerHitKind : int { None = 0, Button = 1, MasterSlider = 2, AppSlider = 3, ScrollThumb = 4 };
+enum class VolumeMixerHitKind : int {
+    None = 0, Button = 1, MasterSlider = 2, AppSlider = 3, ScrollThumb = 4,
+    SideVolumeSlider = 5, SideBrightnessSlider = 6
+};
 struct VolumeMixerHit {
     float left = 0, top = 0, right = 0, bottom = 0;
     float trackLeft = 0, trackRight = 0, trackTop = 0, trackBottom = 0;
@@ -8854,6 +8857,10 @@ struct VolumeMixerHitTargets {
         for(int i=0;i<count;++i) if(hits[i].kind==VolumeMixerHitKind::ScrollThumb) return hits[i];
         return {};
     }
+    VolumeMixerHit Find(VolumeMixerHitKind kind) const {
+        for(int i=0;i<count;++i) if(hits[i].kind==kind) return hits[i];
+        return {};
+    }
 };
 std::atomic<bool> g_volumeMixerOpen{false};
 std::vector<VolumeMixerSession> g_volumeMixerSessions;
@@ -8862,6 +8869,8 @@ int g_volumeMixerDragIndex=-2;
 int g_volumeMixerFirst=0;
 bool g_volumeMixerButtonPressed=false;
 bool g_volumeMixerScrollDragging=false;
+int g_sideOsdDragKind=0;  // 0 idle, 1 system volume, 2 panel brightness
+void UpdateSideOsdSlider(int clientY);
 void UpdateVolumeMixerScroll(int clientY);
 void RefreshVolumeMixerSessions();
 void UpdateVolumeMixerSlider(int index,int clientX);
@@ -18342,6 +18351,22 @@ void SetSystemVolumePercent(int percent) {
     g_endpointVolume->GetMute(&muted);
     ApplyVolumeReading(level, muted != FALSE, true);
 }
+
+void UpdateSideOsdSlider(int clientY) {
+    const int dragKind = g_sideOsdDragKind;
+    const VolumeMixerHit hit = g_volumeMixerHits.Find(
+        dragKind == 1 ? VolumeMixerHitKind::SideVolumeSlider
+                      : VolumeMixerHitKind::SideBrightnessSlider);
+    if (hit.trackBottom <= hit.trackTop) return;
+    const float topToBottom = Clamp(
+        (static_cast<float>(clientY) - hit.trackTop) /
+        std::max(1.0f, hit.trackBottom - hit.trackTop), 0.0f, 1.0f);
+    const int percent = ClampInt(
+        static_cast<int>(std::lround((1.0f - topToBottom) * 100.0f)), 0, 100);
+    if (dragKind == 1) SetSystemVolumePercent(percent);
+    else if (dragKind == 2) SetPanelBrightness(percent);
+}
+
 
 void UpdateVolumeMixerSlider(int index,int clientX) {
     const VolumeMixerHit hit=g_volumeMixerHits.Slider(index);
@@ -31797,6 +31822,18 @@ class Renderer {
                 D2D1::RoundedRect(fill, trackWidth * 0.5f, trackWidth * 0.5f), fillBrush.Get());
         }
 
+        // Capture presses across the whole centre lane, not just the 8px painted
+        // track. This makes the side OSD feel like a draggable Windows slider.
+        const D2D1_RECT_F sliderHit = D2D1::RectF(
+            cx - 18.0f, trackTop - 7.0f, cx + 18.0f, trackBottom + 7.0f);
+        D2D1_MATRIX_3X2_F sliderTransform;
+        target_->GetTransform(&sliderTransform);
+        g_frameVolumeMixerHits.Add(
+            sliderHit, sliderTransform,
+            showMixerButton ? VolumeMixerHitKind::SideVolumeSlider
+                            : VolumeMixerHitKind::SideBrightnessSlider,
+            -1, 0.0f, 0.0f, trackTop, trackBottom);
+
         wchar_t value[12] = {};
         swprintf_s(value, L"%d", percent);
         if (smallTextFormat_) {
@@ -36359,6 +36396,15 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
 
                 const VolumeMixerHit mixerHit=g_volumeMixerHits.Hit(xPos,yPos);
+                if (mixerHit.kind == VolumeMixerHitKind::SideVolumeSlider ||
+                    mixerHit.kind == VolumeMixerHitKind::SideBrightnessSlider) {
+                    g_sideOsdDragKind = mixerHit.kind == VolumeMixerHitKind::SideVolumeSlider ? 1 : 2;
+                    s_touchStartTime = 0;
+                    s_trayPressActive = false;
+                    SetCapture(hwnd);
+                    UpdateSideOsdSlider(yPos);
+                    return 0;
+                }
                 if(mixerHit.kind==VolumeMixerHitKind::Button){
                     g_volumeMixerButtonPressed=true;
                     s_touchStartTime=0; s_trayPressActive=false; SetCapture(hwnd); return 0;
@@ -36455,6 +36501,14 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const int xPos = GET_X_LPARAM(lParam);
             const int yPos = GET_Y_LPARAM(lParam);
 
+            if (g_sideOsdDragKind != 0) {
+                if (wParam & MK_LBUTTON) UpdateSideOsdSlider(yPos);
+                else {
+                    g_sideOsdDragKind = 0;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                }
+                return 0;
+            }
             if(g_volumeMixerScrollDragging){
                 if(wParam&MK_LBUTTON) UpdateVolumeMixerScroll(yPos);
                 else{g_volumeMixerScrollDragging=false;if(GetCapture()==hwnd)ReleaseCapture();}
@@ -36646,6 +36700,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_volumeMixerDragIndex=-2;
             g_volumeMixerButtonPressed=false;
             g_volumeMixerScrollDragging=false;
+            g_sideOsdDragKind=0;
             break;
         case WM_CAPTURECHANGED:
             if (reinterpret_cast<HWND>(lParam) != hwnd) {
@@ -36654,6 +36709,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_volumeMixerDragIndex=-2;
                 g_volumeMixerButtonPressed=false;
                 g_volumeMixerScrollDragging=false;
+                g_sideOsdDragKind=0;
                 if (g_scrubbing.exchange(false)) {
                     g_layoutDirty = true;
                 }
@@ -36668,6 +36724,13 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case WM_LBUTTONUP:
             {
+                if (g_sideOsdDragKind != 0) {
+                    UpdateSideOsdSlider(GET_Y_LPARAM(lParam));
+                    g_sideOsdDragKind = 0;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    g_layoutDirty = true;
+                    return 0;
+                }
                 if(g_volumeMixerScrollDragging){
                     g_volumeMixerScrollDragging=false;
                     UpdateVolumeMixerScroll(GET_Y_LPARAM(lParam));
