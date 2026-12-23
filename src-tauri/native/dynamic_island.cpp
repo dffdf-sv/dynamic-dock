@@ -20631,7 +20631,6 @@ constexpr double kResultSeconds = kPanelIdleSeconds;
 constexpr double kMessageSeconds = kPanelIdleSeconds;
 constexpr size_t kRecentCapacity = 12;
 constexpr double kLoadingTimeoutSeconds = 30.0;  // upper bound for "Looking up..."
-constexpr size_t kMaxQueryChars = 80;            // longer text is never sent anywhere
 constexpr size_t kMaxBodyChars = 1200;           // pre-cap on a definition
 constexpr size_t kMaxExtractSentences = 12;
 constexpr size_t kMaxExtractChars = 1800;
@@ -20677,13 +20676,9 @@ bool IsEdgePunct(wchar_t c) {
     return c != 0 && wcschr(L".,;:!?\"'()[]{}<>\u201c\u201d\u2018\u2019\u00ab\u00bb", c) != nullptr;
 }
 
-// Clipboard text -> lookup query. Too-long text is returned still too long (one
-// char over the limit) so the caller can reject it instead of silently truncating.
+// Clipboard and typed input -> lookup query. Search input is not truncated.
 std::wstring NormalizeQuery(const std::wstring& raw) {
-    std::wstring text = CollapseWhitespace(raw, kMaxQueryChars);
-    if (text.size() > kMaxQueryChars) {
-        return text;
-    }
+    std::wstring text = CollapseWhitespace(raw);
     // "hello," / (hello) / “hello” -> hello
     while (!text.empty() && (IsEdgePunct(text.front()) || text.front() == L' ')) {
         text.erase(text.begin());
@@ -21424,7 +21419,7 @@ void CloseLookupPanel(HWND hwnd) {
 // Runs a lookup and shows the outcome in the panel.
 void SubmitLookup(const std::wstring& rawText) {
     const std::wstring query = QuickLookup::NormalizeQuery(rawText);
-    if (query.empty() || query.size() > QuickLookup::kMaxQueryChars) {
+    if (query.empty()) {
         return;
     }
 
@@ -21918,13 +21913,6 @@ void InsertIntoLookupField(const std::wstring& raw) {
     }
     ui.caret = std::min(ui.caret, ui.text.size());
 
-    const size_t maxChars = QuickLookup::kMaxQueryChars;
-    const size_t room = maxChars > ui.text.size() ? maxChars - ui.text.size() : 0;
-    if (room == 0) return;
-    if (s.size() > room) {
-        s.resize(room);
-        if (!s.empty() && IS_HIGH_SURROGATE(s.back())) s.pop_back();
-    }
     ui.text.insert(ui.caret, s);
     ui.caret += s.size();
     LookupUiEdited();
@@ -21992,9 +21980,6 @@ void StartQuickLookup(HWND hwnd) {
 
     // Clipboard text is only offered as a suggestion row; nothing is sent anywhere yet.
     std::wstring clip = QuickLookup::NormalizeQuery(ReadClipboardText(hwnd));
-    if (clip.size() > QuickLookup::kMaxQueryChars) {
-        clip.clear();
-    }
 
     const double now = NowSeconds();
     g_lookupUi = LookupUiState{};
@@ -22127,8 +22112,7 @@ bool HandleLookupKeyDown(HWND hwnd, WPARAM vk) {
             break;
         case 'V':
             if (!ctrl) return false;
-            InsertIntoLookupField(QuickLookup::CollapseWhitespace(
-                ReadClipboardText(hwnd), QuickLookup::kMaxQueryChars));
+            InsertIntoLookupField(QuickLookup::CollapseWhitespace(ReadClipboardText(hwnd)));
             return true;
         default:
             return false;
