@@ -12361,8 +12361,8 @@ StageLayout ComputeStageLayout(const Settings& settings, float pillW, float pill
     StageLayout s;
     const bool flushTop = settings.notchStyle || settings.borderMergedMode;
     const RECT work = GetAnchorWorkRect();
-    const int workW = std::max(1, work.right - work.left);
-    const int workH = std::max(1, work.bottom - work.top);
+    const int workW = std::max(1, static_cast<int>(work.right - work.left));
+    const int workH = std::max(1, static_cast<int>(work.bottom - work.top));
 
     // One transparent surface spans the monitor work area. The island remains
     // anchored by its normal position, while the volume and brightness controls
@@ -23233,17 +23233,24 @@ class Renderer {
             std::max(140.0f, static_cast<float>(pixelHeight) - 24.0f));
         const float mountedTop = (static_cast<float>(pixelHeight) - mountedHeight) * 0.5f;
         if (settings.volume && g_endpointVolume.Get()) {
-            bounds.left = std::min(bounds.left, static_cast<int>(kMountedSideControlInset) - 2);
-            bounds.top = std::min(bounds.top, static_cast<int>(std::floor(mountedTop)) - 2);
-            bounds.right = std::max(bounds.right, static_cast<int>(kMountedSideControlInset + kMountedSideControlWidth) + 2);
-            bounds.bottom = std::max(bounds.bottom, static_cast<int>(std::ceil(mountedTop + mountedHeight)) + 2);
+            bounds.left = std::min<LONG>(bounds.left,
+                static_cast<LONG>(static_cast<int>(kMountedSideControlInset) - 2));
+            bounds.top = std::min<LONG>(bounds.top,
+                static_cast<LONG>(static_cast<int>(std::floor(mountedTop)) - 2));
+            bounds.right = std::max<LONG>(bounds.right,
+                static_cast<LONG>(static_cast<int>(kMountedSideControlInset + kMountedSideControlWidth) + 2));
+            bounds.bottom = std::max<LONG>(bounds.bottom,
+                static_cast<LONG>(static_cast<int>(std::ceil(mountedTop + mountedHeight)) + 2));
         }
         if (settings.brightness && g_brightnessInitialized) {
             const int panelLeft = pixelWidth - static_cast<int>(kMountedSideControlInset + kMountedSideControlWidth);
-            bounds.left = std::min(bounds.left, panelLeft - 2);
-            bounds.top = std::min(bounds.top, static_cast<int>(std::floor(mountedTop)) - 2);
-            bounds.right = std::max(bounds.right, pixelWidth - static_cast<int>(kMountedSideControlInset) + 2);
-            bounds.bottom = std::max(bounds.bottom, static_cast<int>(std::ceil(mountedTop + mountedHeight)) + 2);
+            bounds.left = std::min<LONG>(bounds.left, static_cast<LONG>(panelLeft - 2));
+            bounds.top = std::min<LONG>(bounds.top,
+                static_cast<LONG>(static_cast<int>(std::floor(mountedTop)) - 2));
+            bounds.right = std::max<LONG>(bounds.right,
+                static_cast<LONG>(pixelWidth - static_cast<int>(kMountedSideControlInset) + 2));
+            bounds.bottom = std::max<LONG>(bounds.bottom,
+                static_cast<LONG>(static_cast<int>(std::ceil(mountedTop + mountedHeight)) + 2));
         }
 
         RECT dirty = {0, 0, pixelWidth, pixelHeight};
